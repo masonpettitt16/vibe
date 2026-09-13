@@ -13,6 +13,10 @@ type UserProfile = {
   backgroundUrl?: string;
   verified?: boolean;
   privateAccount?: boolean;
+  suspended?: boolean;
+  suspensionReason?: string;
+  suspendedAt?: string | null;
+  suspendedUntil?: string | null;
 };
 
 type Post = {
@@ -75,7 +79,8 @@ type AdminSection =
   | "Schools"
   | "Live"
   | "Easter Eggs"
-  | "Site Settings";
+  | "Site Settings"
+  | "Moderation History";
 
 const DEFAULT_EASTER_EGGS: EasterEggSettings = {
   vibeOG: true,
@@ -275,27 +280,37 @@ export default function AdminPage() {
   const uniqueUsers = useMemo(() => {
     if (firebaseUsers.length > 0) {
       return firebaseUsers.map((user) => ({
+        uid: user.uid,
         username: user.username,
         name: user.name,
         school: user.school,
         verified: Boolean(user.verified),
         privateAccount: Boolean(user.privateAccount),
+        suspended: Boolean(user.suspended),
+        suspensionReason: user.suspensionReason,
+        suspendedAt: user.suspendedAt ?? null,
+        suspendedUntil: user.suspendedUntil ?? null,
         avatarUrl: user.avatarUrl,
       }));
     }
 
     const users = new Map<
       string,
-      { username: string; name: string; school: string; verified: boolean; privateAccount: boolean; avatarUrl?: string }
+      { uid: string; username: string; name: string; school: string; verified: boolean; privateAccount: boolean; suspended: boolean; suspensionReason?: string; suspendedAt?: string | null; suspendedUntil?: string | null; avatarUrl?: string }
     >();
 
     if (profile) {
       users.set(profile.username, {
+        uid: profile.uid,
         username: profile.username,
         name: profile.name,
         school: profile.school,
         verified: Boolean(profile.verified),
         privateAccount: Boolean(profile.privateAccount),
+        suspended: Boolean(profile.suspended),
+        suspensionReason: profile.suspensionReason,
+        suspendedAt: profile.suspendedAt ?? null,
+        suspendedUntil: profile.suspendedUntil ?? null,
         avatarUrl: profile.avatarUrl,
       });
     }
@@ -373,6 +388,101 @@ export default function AdminPage() {
       setAdminError(error instanceof Error ? error.message : "Could not update verification.");
     }
   }
+
+  async function toggleSuspended(userId: string, suspended: boolean) {
+    const target = firebaseUsers.find((item) => item.uid === userId);
+    if (!target) {
+      setAdminError("User not found.");
+      return;
+    }
+
+    if (!suspended) {
+      if (!window.confirm(`Unsuspend @${target.username}? They will be able to sign in again.`)) return;
+
+      try {
+        const data = await adminAction("setSuspended", {
+          userId,
+          suspended: false,
+          reason: "Suspension lifted by admin",
+        });
+
+        setFirebaseUsers((current) =>
+          current.map((user) =>
+            user.uid === userId
+              ? {
+                  ...user,
+                  suspended: false,
+                  suspensionReason: data.suspensionReason,
+                  suspendedAt: null,
+                  suspendedUntil: null,
+                }
+              : user,
+          ),
+        );
+        setAdminError(null);
+      } catch (error) {
+        setAdminError(error instanceof Error ? error.message : "Could not unsuspend this account.");
+      }
+      return;
+    }
+
+    const reason = window.prompt(
+      `Why are you suspending @${target.username}?`,
+      "Policy violation",
+    );
+    if (reason === null) return;
+
+    const durationInput = window.prompt(
+      "How long? Enter the number of days, or leave blank for permanent.",
+      "7",
+    );
+    if (durationInput === null) return;
+
+    const trimmed = durationInput.trim();
+    const durationDays = trimmed === "" ? null : Number(trimmed);
+
+    if (
+      durationDays !== null &&
+      (!Number.isFinite(durationDays) || durationDays <= 0 || durationDays > 3650)
+    ) {
+      setAdminError("Enter a number of days from 1 to 3650, or leave it blank for permanent.");
+      return;
+    }
+
+    const durationLabel =
+      durationDays === null
+        ? "permanently"
+        : `for ${durationDays} day${durationDays === 1 ? "" : "s"}`;
+
+    if (!window.confirm(`Suspend @${target.username} ${durationLabel}?`)) return;
+
+    try {
+      const data = await adminAction("setSuspended", {
+        userId,
+        suspended: true,
+        reason: reason.trim() || "Policy violation",
+        durationDays,
+      });
+
+      setFirebaseUsers((current) =>
+        current.map((user) =>
+          user.uid === userId
+            ? {
+                ...user,
+                suspended: true,
+                suspensionReason: data.suspensionReason,
+                suspendedAt: data.suspendedAt,
+                suspendedUntil: data.suspendedUntil,
+              }
+            : user,
+        ),
+      );
+      setAdminError(null);
+    } catch (error) {
+      setAdminError(error instanceof Error ? error.message : "Could not suspend this account.");
+    }
+  }
+
 
   async function resolveReport(reportId: string) {
     try {
@@ -489,6 +599,7 @@ export default function AdminPage() {
                 "Dashboard",
                 "Users",
                 "Reports",
+        "Moderation History",
                 "Verification",
                 "Communities",
                 "Schools",
@@ -594,6 +705,7 @@ export default function AdminPage() {
                 setSearch={setUserSearch}
                 profile={profile}
                 onToggleVerified={toggleVerified}
+                onToggleSuspended={toggleSuspended}
               />
             )}
 
@@ -610,6 +722,10 @@ export default function AdminPage() {
                 selectedPostId={selectedPostId}
                 setSelectedPostId={setSelectedPostId}
               />
+            )}
+
+            {section === "Moderation History" && (
+              <ModerationHistorySection />
             )}
 
             {section === "Verification" && (
@@ -792,25 +908,111 @@ function Dashboard({
   );
 }
 
+function ModerationHistorySection() {
+  const [items, setItems] = useState<
+    Array<{
+      id: string;
+      action: string;
+      targetUserId: string;
+      targetUsername: string;
+      reason: string;
+      durationDays: number | null;
+      suspendedUntil: string | null;
+      createdAt: string | null;
+      actor: string;
+    }>
+  >([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const response = await fetch("/api/admin");
+        if (!response.ok) throw new Error("Could not load moderation history.");
+        const data = await response.json();
+        if (!cancelled) setItems(Array.isArray(data.moderationHistory) ? data.moderationHistory : []);
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load moderation history.");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (loading) return <div className="text-sm text-neutral-400">Loading moderation history...</div>;
+  if (error) return <div className="rounded-2xl bg-red-500/10 p-4 text-sm text-red-200">{error}</div>;
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <h2 className="text-xl font-bold">Moderation History</h2>
+        <p className="mt-1 text-sm text-neutral-500">Recent account suspension actions.</p>
+      </div>
+
+      {items.length === 0 ? (
+        <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-5 text-sm text-neutral-400">
+          No moderation actions yet.
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {items.map((item) => (
+            <div key={item.id} className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${
+                  item.action === "suspend"
+                    ? "bg-red-500/15 text-red-300"
+                    : "bg-emerald-500/15 text-emerald-300"
+                }`}>
+                  {item.action.toUpperCase()}
+                </span>
+                <span className="font-semibold">@{item.targetUsername}</span>
+              </div>
+              <div className="mt-2 text-sm text-neutral-300">{item.reason}</div>
+              <div className="mt-2 text-xs text-neutral-500">
+                {item.durationDays ? `${item.durationDays} day${item.durationDays === 1 ? "" : "s"}` : "Permanent"} ·{" "}
+                {item.createdAt ? new Date(item.createdAt).toLocaleString() : "Unknown time"}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function UsersSection({
   users,
   search,
   setSearch,
   profile,
   onToggleVerified,
+  onToggleSuspended,
 }: {
   users: Array<{
+    uid: string;
     username: string;
     name: string;
     school: string;
     verified: boolean;
     privateAccount: boolean;
+    suspended: boolean;
+    suspensionReason?: string;
+    suspendedAt?: string | null;
+    suspendedUntil?: string | null;
     avatarUrl?: string;
   }>;
   search: string;
   setSearch: (value: string) => void;
   profile: UserProfile | null;
   onToggleVerified: (username: string) => void;
+  onToggleSuspended: (userId: string, suspended: boolean) => void;
 }) {
   return (
     <section className="space-y-5">
@@ -864,6 +1066,21 @@ function UsersSection({
                         🔒
                       </span>
                     )}
+
+                    {user.suspended && (
+                      <>
+                        <span className="rounded-full bg-red-500/15 px-2 py-0.5 text-[10px] font-bold text-red-300">
+                          SUSPENDED
+                        </span>
+                        {user.suspendedUntil ? (
+                          <span className="text-[10px] text-red-300/80">
+                            until {new Date(user.suspendedUntil).toLocaleDateString()}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-red-300/80">permanent</span>
+                        )}
+                      </>
+                    )}
                   </div>
 
                   <div className="truncate text-xs text-neutral-500">
@@ -877,18 +1094,32 @@ function UsersSection({
                   )}
                 </div>
 
-                <button
-                    onClick={() =>
-                      onToggleVerified(
-                        user.username,
-                      )
-                    }
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    onClick={() => onToggleVerified(user.username)}
                     className="rounded-full bg-white px-4 py-2 text-xs font-semibold text-black"
                   >
-                    {user.verified
-                      ? "Remove verification"
-                      : "Verify"}
-                </button>
+                    {user.verified ? "Remove verification" : "Verify"}
+                  </button>
+
+                  <button
+                    onClick={() =>
+                      onToggleSuspended(user.uid, !user.suspended)
+                    }
+                    className={`rounded-full px-4 py-2 text-xs font-semibold ${
+                      user.suspended
+                        ? "border border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                        : "border border-red-500/30 bg-red-500/10 text-red-300"
+                    }`}
+                  >
+                    {user.suspended ? "Unsuspend" : "Suspend"}
+                  </button>
+                {user.suspended && user.suspensionReason && (
+                  <div className="mt-2 text-xs text-red-200/80">
+                    Reason: {user.suspensionReason}
+                  </div>
+                )}
+                </div>
               </div>
             );
           })

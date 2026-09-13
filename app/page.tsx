@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { onAuthStateChanged, signOut, type User } from "firebase/auth";
+import { deleteUser, onAuthStateChanged, signOut, type User } from "firebase/auth";
 import {
   collection,
   deleteDoc,
@@ -247,6 +247,8 @@ const [editInterests, setEditInterests] = useState("");
   const [editAvatarFile, setEditAvatarFile] = useState<File | null>(null);
   const [editAvatarPreview, setEditAvatarPreview] = useState<string | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteAccountError, setDeleteAccountError] = useState("");
   const [profileSaveError, setProfileSaveError] = useState<string | null>(null);
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
@@ -2676,6 +2678,58 @@ const [editInterests, setEditInterests] = useState("");
   );
 };
 
+  async function handleDeleteAccount() {
+    if (!user || deletingAccount) return;
+
+    const firstConfirm = window.confirm(
+      "Delete your Vibe profile and account? This cannot be undone.",
+    );
+    if (!firstConfirm) return;
+
+    const secondConfirm = window.confirm(
+      "Are you absolutely sure? You will be signed out and your account will be permanently deleted.",
+    );
+    if (!secondConfirm) return;
+
+    setDeletingAccount(true);
+    setDeleteAccountError("");
+
+    try {
+      // Remove the user's profile document first. Firestore rules allow
+      // users to delete their own profile document.
+      await deleteDoc(doc(db, "users", user.uid));
+
+      // Then permanently delete the Firebase Authentication account.
+      await deleteUser(user);
+
+      // Auth state will take the app back to the signed-out screen.
+    } catch (error: unknown) {
+      console.error("Account deletion failed:", error);
+
+      const code =
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error
+          ? String((error as { code?: unknown }).code)
+          : "";
+
+      if (
+        code === "auth/requires-recent-login" ||
+        code === "auth/requires-recent-login"
+      ) {
+        setDeleteAccountError(
+          "For security, Firebase requires you to sign in again before this account can be deleted. Please sign out, sign back in, then try again.",
+        );
+      } else {
+        setDeleteAccountError(
+          "We couldn't delete your account. Nothing else was changed. Please try again.",
+        );
+      }
+    } finally {
+      setDeletingAccount(false);
+    }
+  }
+
   const renderSettings = () => (
     <div className="mx-auto max-w-3xl space-y-4 pb-20">
       <div className="rounded-[28px] border border-white/10 bg-[#101319] p-5 shadow-[0_16px_40px_rgba(0,0,0,0.15)]">
@@ -2731,6 +2785,28 @@ const [editInterests, setEditInterests] = useState("");
       </div>
 
       <button onClick={() => signOut(auth)} className="w-full rounded-full bg-[#7c5cff] px-4 py-3 text-sm font-semibold text-white">Sign out</button>
+
+      <div className="rounded-[28px] border border-red-500/20 bg-red-500/5 p-5">
+        <div className="text-lg font-bold text-red-200">Danger zone</div>
+        <p className="mt-2 text-sm leading-6 text-[#aeb8c8]">
+          Permanently delete your Vibe account and profile. This cannot be undone.
+        </p>
+
+        {deleteAccountError && (
+          <div className="mt-4 rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+            {deleteAccountError}
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => void handleDeleteAccount()}
+          disabled={deletingAccount}
+          className="mt-4 w-full rounded-full border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm font-semibold text-red-200 transition hover:bg-red-500/20 disabled:opacity-50"
+        >
+          {deletingAccount ? "Deleting account..." : "Delete my account"}
+        </button>
+      </div>
     </div>
   );
 

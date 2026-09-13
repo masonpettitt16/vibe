@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { applicationDefault, getApps, initializeApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
+import { getAuth } from "firebase-admin/auth";
 
 export const runtime = "nodejs";
 
@@ -40,6 +41,10 @@ function userFromDoc(id: string, data: FirebaseFirestore.DocumentData) {
     backgroundUrl: typeof data.backgroundUrl === "string" ? data.backgroundUrl : undefined,
     verified: data.verified === true,
     privateAccount: data.privateAccount === true,
+    suspended: data.suspended === true,
+    suspensionReason: typeof data.suspensionReason === "string" ? data.suspensionReason : undefined,
+    suspendedAt: serialize(data.suspendedAt) || null,
+    suspendedUntil: serialize(data.suspendedUntil) || null,
   };
 }
 
@@ -51,11 +56,12 @@ export async function GET(request: NextRequest) {
     }
 
     const db = getAdminDb();
-    const [usersSnap, postsSnap, reportsSnap, communitiesSnap] = await Promise.all([
+    const [usersSnap, postsSnap, reportsSnap, communitiesSnap, historySnap] = await Promise.all([
       db.collection("users").get(),
       db.collection("posts").orderBy("createdAt", "desc").limit(200).get(),
       db.collection("reports").orderBy("createdAt", "desc").limit(200).get(),
       db.collection("communities").limit(200).get(),
+      db.collection("moderationHistory").orderBy("createdAt", "desc").limit(100).get(),
     ]);
 
     return NextResponse.json({
@@ -103,6 +109,20 @@ export async function GET(request: NextRequest) {
           avatarUrl: typeof data.avatarUrl === "string" ? data.avatarUrl : undefined,
         };
       }),
+      moderationHistory: historySnap.docs.map((doc) => {
+        const data = doc.data();
+        return {
+          id: doc.id,
+          action: typeof data.action === "string" ? data.action : "",
+          targetUserId: typeof data.targetUserId === "string" ? data.targetUserId : "",
+          targetUsername: typeof data.targetUsername === "string" ? data.targetUsername : "",
+          reason: typeof data.reason === "string" ? data.reason : "",
+          durationDays: typeof data.durationDays === "number" ? data.durationDays : null,
+          suspendedUntil: serialize(data.suspendedUntil) || null,
+          createdAt: serialize(data.createdAt) || null,
+          actor: typeof data.actor === "string" ? data.actor : "localhost-admin",
+        };
+      }),
     });
   } catch (error) {
     console.error("Admin bootstrap failed", error);
@@ -127,6 +147,76 @@ export async function POST(request: NextRequest) {
         }
         await db.collection("users").doc(body.userId).update({ verified: body.verified, updatedAt: new Date() });
         return NextResponse.json({ ok: true, verified: body.verified });
+      }
+      case "setSuspended": {
+        if (typeof body.userId !== "string" || typeof body.suspended !== "boolean") {
+          return NextResponse.json({ error: "Invalid suspension request." }, { status: 400 });
+        }
+
+        const auth = getAuth(getApps()[0] ?? initializeApp({
+          credential: applicationDefault(),
+        }));
+
+        const target = await auth.getUser(body.userId);
+
+        // Do not allow the local moderation control to disable an already
+        // privileged admin account by accident.
+        if (target.customClaims?.admin === true) {
+          return NextResponse.json(
+            { error: "Admin accounts cannot be suspended from this panel." },
+            { status: 403 },
+          );
+        }
+
+        const now = new Date();
+        const reason =
+          typeof body.reason === "string" && body.reason.trim()
+            ? body.reason.trim().slice(0, 500)
+            : body.suspended
+              ? "Policy violation"
+              : "Suspension lifted";
+
+        const durationDays =
+          typeof body.durationDays === "number" && Number.isFinite(body.durationDays)
+            ? body.durationDays
+            : null;
+
+        const suspendedUntil =
+          body.suspended && durationDays && durationDays > 0
+            ? new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000)
+            : null;
+
+        await auth.updateUser(body.userId, { disabled: body.suspended });
+
+        await db.collection("users").doc(body.userId).set(
+          {
+            suspended: body.suspended,
+            suspensionReason: reason,
+            suspendedAt: body.suspended ? now : null,
+            suspendedUntil,
+            updatedAt: now,
+          },
+          { merge: true },
+        );
+
+        await db.collection("moderationHistory").add({
+          action: body.suspended ? "suspend" : "unsuspend",
+          targetUserId: body.userId,
+          targetUsername: target.displayName ?? target.email ?? body.userId,
+          reason,
+          durationDays: body.suspended ? durationDays : null,
+          suspendedUntil,
+          createdAt: now,
+          actor: "localhost-admin",
+        });
+
+        return NextResponse.json({
+          ok: true,
+          suspended: body.suspended,
+          suspensionReason: reason,
+          suspendedAt: body.suspended ? now.toISOString() : null,
+          suspendedUntil: suspendedUntil ? suspendedUntil.toISOString() : null,
+        });
       }
       case "resolveReport": {
         if (typeof body.reportId !== "string") return NextResponse.json({ error: "Invalid report ID." }, { status: 400 });
