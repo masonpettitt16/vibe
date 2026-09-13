@@ -4,6 +4,8 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  getDoc,
+  increment,
   limit,
   onSnapshot,
   orderBy,
@@ -12,7 +14,6 @@ import {
   setDoc,
   updateDoc,
   where,
-  runTransaction,
   type Unsubscribe,
 } from "firebase/firestore";
 import { db } from "./firebase";
@@ -84,6 +85,7 @@ export type CommentRecord = {
   authorId: string;
   authorUsername: string;
   text: string;
+  parentCommentId?: string | null;
   createdAt?: {
     seconds: number;
   };
@@ -96,6 +98,12 @@ export type MessageRecord = {
   text: string;
   mediaUrl?: string;
   mediaType?: "image" | "video";
+  replyTo?: {
+    messageId: string;
+    text: string;
+    senderId: string;
+  } | null;
+  reactions?: Record<string, string>;
   createdAt?: {
     seconds: number;
   };
@@ -112,39 +120,15 @@ export async function toggleLike(
     idFor(userId, postId),
   );
 
-  const postRef = doc(
-    db,
-    "posts",
-    postId,
-  );
-
-  await runTransaction(db, async (transaction) => {
-    const postSnap = await transaction.get(postRef);
-
-    if (!postSnap.exists()) {
-      throw new Error("Post not found.");
-    }
-
-    const currentCount =
-      Number(postSnap.data().likeCount ?? 0);
-
-    if (liked) {
-      transaction.delete(likeRef);
-      transaction.update(postRef, {
-        likeCount: Math.max(0, currentCount - 1),
-      });
-    } else {
-      transaction.set(likeRef, {
-        userId,
-        postId,
-        createdAt: serverTimestamp(),
-      });
-
-      transaction.update(postRef, {
-        likeCount: currentCount + 1,
-      });
-    }
-  });
+  if (liked) {
+    await deleteDoc(likeRef);
+  } else {
+    await setDoc(likeRef, {
+      userId,
+      postId,
+      createdAt: serverTimestamp(),
+    });
+  }
 }
 
 export async function toggleSave(
@@ -207,22 +191,6 @@ export async function toggleFollow(
   }
 }
 
-export async function getFollowStatus(
-  followerId: string,
-  followingId: string,
-) {
-  const snapshot = await getDocs(
-    query(
-      collection(db, "follows"),
-      where("followerId", "==", followerId),
-      where("followingId", "==", followingId),
-      limit(1),
-    ),
-  );
-
-  return !snapshot.empty;
-}
-
 export async function getFollowingIds(
   followerId: string,
 ) {
@@ -247,6 +215,7 @@ export async function createComment({
   authorId,
   authorUsername,
   text,
+  parentCommentId = null,
 }: Omit<
   CommentRecord,
   "id" | "createdAt"
@@ -258,6 +227,7 @@ export async function createComment({
       authorId,
       authorUsername,
       text,
+      parentCommentId,
       createdAt: serverTimestamp(),
     },
   );
@@ -317,6 +287,26 @@ export async function uploadPostMedia(
     mediaType: isVideo
       ? "video"
       : "image",
+  };
+}
+
+export async function uploadStoryMedia(
+  userId: string,
+  file: File,
+): Promise<{
+  url: string;
+  mediaType: "image" | "video";
+}> {
+  const isVideo = file.type.startsWith("video/");
+
+  const url = await uploadToCloudinary(
+    file,
+    `vibe/users/${userId}/stories`,
+  );
+
+  return {
+    url,
+    mediaType: isVideo ? "video" : "image",
   };
 }
 
@@ -603,6 +593,11 @@ export async function sendMessage(
   mediaType?:
     | "image"
     | "video",
+  replyTo?: {
+    messageId: string;
+    text: string;
+    senderId: string;
+  },
 ) {
   await addDoc(
     collection(
@@ -624,26 +619,50 @@ export async function sendMessage(
       createdAt:
         serverTimestamp(),
       reactions: {},
+      replyTo: replyTo ?? null,
     },
   );
 
-  await updateDoc(
-    doc(
-      db,
-      "conversations",
-      conversationId,
-    ),
-    {
-      updatedAt:
-        serverTimestamp(),
+  try {
+    const conversationSnapshot = await getDoc(
+      doc(db, "conversations", conversationId),
+    );
+    const participantIds =
+      (conversationSnapshot.data()?.participantIds as string[] | undefined) ?? [];
+
+    const conversationUpdates: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
       lastMessage:
         mediaType === "image"
           ? "📷 Photo"
           : mediaType === "video"
             ? "🎥 Video"
             : text,
-    },
-  );
+    };
+
+    participantIds.forEach((participantId) => {
+      if (participantId !== senderId) {
+        conversationUpdates[`unreadCounts.${participantId}`] = increment(1);
+      }
+    });
+
+    await updateDoc(
+      doc(db, "conversations", conversationId),
+      conversationUpdates,
+    );
+
+    await Promise.all(
+      participantIds
+        .filter((participantId) => participantId !== senderId)
+        .map((participantId) =>
+          createNotification(participantId, "message", senderId, conversationId),
+        ),
+    );
+  } catch (error) {
+    // The message itself has already been written successfully.
+    // Keep sending functional even if metadata or notifications fail.
+    console.warn("Could not update conversation metadata:", error);
+  }
 }
 
 export function subscribeToMessages(
@@ -735,6 +754,25 @@ export async function createCommunity({
   );
 
   return community.id;
+}
+
+export async function deleteCommunity(communityId: string, ownerId: string) {
+  await deleteDoc(doc(db, "communityMembers", idFor(communityId, ownerId)));
+  await deleteDoc(doc(db, "communities", communityId));
+}
+
+export async function updateCommunity(
+  communityId: string,
+  updates: {
+    name?: string;
+    description?: string;
+    privacy?: "public" | "private";
+  },
+) {
+  await updateDoc(doc(db, "communities", communityId), {
+    ...updates,
+    updatedAt: serverTimestamp(),
+  });
 }
 
 export async function toggleCommunityMembership(

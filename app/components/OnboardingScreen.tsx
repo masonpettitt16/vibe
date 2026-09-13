@@ -69,9 +69,23 @@ export default function OnboardingScreen({
         interests,
       });
       onComplete();
-    } catch {
-      setError("We could not save your profile yet. Please try again.");
-    } finally {
+   } catch (submitError) {
+  console.error("Onboarding failed:", submitError);
+
+  const code =
+    submitError &&
+    typeof submitError === "object" &&
+    "code" in submitError
+      ? String(submitError.code)
+      : "";
+
+  const message =
+    submitError instanceof Error
+      ? submitError.message
+      : String(submitError);
+
+  setError(`Could not save: ${code || message}`);
+} finally {
       setLoading(false);
     }
   }

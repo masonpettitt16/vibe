@@ -1,755 +1,489 @@
 "use client";
 
-import { ChangeEvent, useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import type { User } from "firebase/auth";
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  query,
+  setDoc,
+  where,
+} from "firebase/firestore";
+import { db } from "../../lib/firebase";
+import {
+  deleteCommunity,
+  uploadCommunityMedia,
+  updateCommunity,
+} from "../../lib/social";
 
 type Community = {
   id: string;
-  name: string;
-  description: string;
-  members: number;
-  private: boolean;
-  avatarUrl?: string;
+  name?: string;
+  description?: string;
+  ownerId?: string;
+  memberCount?: number;
+  privacy?: "public" | "private";
+  moderatorIds?: string[];
 };
 
-type CommunityMessage = {
+type CommunityMember = {
   id: string;
-  username: string;
-  text: string;
-  imageUrl?: string;
-  createdAt: string;
+  userId: string;
+  role?: string;
 };
 
 type CommunityPost = {
   id: string;
-  username: string;
-  displayName: string;
-  caption: string;
-  imageUrl?: string;
-  createdAt: string;
-  likes: number;
+  communityId: string;
+  authorId: string;
+  authorUsername?: string;
+  authorName?: string;
+  caption?: string;
+  imageUrl?: string | null;
+  videoUrl?: string | null;
+  mediaType?: "image" | "video" | null;
+  likeCount?: number;
+  createdAt?: { seconds?: number } | null;
+};
+
+type CommunityMessage = {
+  id: string;
+  communityId: string;
+  senderId: string;
+  senderUsername?: string;
+  senderName?: string;
+  text?: string;
+  imageUrl?: string | null;
+  createdAt?: { seconds?: number } | null;
+};
+
+type UserProfile = {
+  username?: string;
+  displayName?: string;
 };
 
 type CommunityPageProps = {
-  community: Community | null;
+  community: Community;
+  user: User;
   chatOpen: boolean;
   onBack: () => void;
   onOpenChat: () => void;
   onCloseChat: () => void;
   onUpdateCommunity: (community: Community) => void;
-  darkMode: boolean;
 };
 
-function readStored<T>(key: string, fallback: T): T {
-  if (typeof window === "undefined") return fallback;
-
-  try {
-    const value = window.localStorage.getItem(key);
-    return value ? (JSON.parse(value) as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeStored<T>(key: string, value: T) {
-  if (typeof window === "undefined") return;
-
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore storage failures.
-  }
-}
-
-function makeId(prefix: string) {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-export default function CommunityPage({
-  community,
-  chatOpen,
-  onBack,
-  onOpenChat,
-  onCloseChat,
-  onUpdateCommunity,
-  darkMode,
-}: CommunityPageProps) {
-  const [hydrated, setHydrated] = useState(false);
-  const [joined, setJoined] = useState(false);
-  const [memberCount, setMemberCount] = useState(community?.members ?? 0);
-
-  const [messages, setMessages] = useState<CommunityMessage[]>([]);
-  const [message, setMessage] = useState("");
-  const [chatImageUrl, setChatImageUrl] = useState("");
-
-  const [posts, setPosts] = useState<CommunityPost[]>([]);
-  const [postText, setPostText] = useState("");
-  const [postImageUrl, setPostImageUrl] = useState("");
-  const [likedPosts, setLikedPosts] = useState<string[]>([]);
-
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [draftName, setDraftName] = useState("");
-  const [draftDescription, setDraftDescription] = useState("");
-  const [draftPrivate, setDraftPrivate] = useState(false);
-  const [draftAvatarUrl, setDraftAvatarUrl] = useState("");
-
-  useEffect(() => {
-    if (!community) {
-      // This is a browser hydration reset for a client-only community view.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setHydrated(false);
-      return;
-    }
-
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setHydrated(false);
-
-    const joinedCommunities = readStored<string[]>(
-      "vibe-joined-communities",
-      [],
-    );
-
-    setJoined(joinedCommunities.includes(community.id));
-    setMemberCount(community.members);
-
-    setMessages(
-      readStored<CommunityMessage[]>(
-        `vibe-community-chat-${community.id}`,
-        [],
-      ),
-    );
-
-    setPosts(
-      readStored<CommunityPost[]>(
-        `vibe-community-posts-${community.id}`,
-        [],
-      ),
-    );
-
-    setLikedPosts(
-      readStored<string[]>(
-        `vibe-community-liked-posts-${community.id}`,
-        [],
-      ),
-    );
-
-    setDraftName(community.name);
-    setDraftDescription(community.description);
-    setDraftPrivate(community.private);
-    setDraftAvatarUrl(community.avatarUrl ?? "");
-
-    setHydrated(true);
-  }, [community]);
-
-  useEffect(() => {
-    if (!community || !hydrated) return;
-
-    writeStored(
-      `vibe-community-chat-${community.id}`,
-      messages,
-    );
-  }, [community, messages, hydrated]);
-
-  useEffect(() => {
-    if (!community || !hydrated) return;
-
-    writeStored(
-      `vibe-community-posts-${community.id}`,
-      posts,
-    );
-  }, [community, posts, hydrated]);
-
-  useEffect(() => {
-    if (!community || !hydrated) return;
-
-    writeStored(
-      `vibe-community-liked-posts-${community.id}`,
-      likedPosts,
-    );
-  }, [community, likedPosts, hydrated]);
-
-  function handleImage(
-    event: ChangeEvent<HTMLInputElement>,
-    setUrl: (value: string) => void,
-  ) {
-    const file = event.target.files?.[0];
-    if (!file || !file.type.startsWith("image/")) return;
-
-    const reader = new FileReader();
-
-    reader.onload = () => {
-      setUrl(String(reader.result || ""));
-    };
-
-    reader.readAsDataURL(file);
-  }
-
-  function toggleJoin() {
-    if (!community) return;
-
-    const current = readStored<string[]>(
-      "vibe-joined-communities",
-      [],
-    );
-
-    const alreadyJoined = current.includes(community.id);
-    const next = alreadyJoined
-      ? current.filter((id) => id !== community.id)
-      : [...current, community.id];
-
-    writeStored("vibe-joined-communities", next);
-    setJoined(!alreadyJoined);
-    setMemberCount((count) =>
-      Math.max(0, count + (alreadyJoined ? -1 : 1)),
-    );
-  }
-
-  function createCommunityPost() {
-    if (!community) return;
-
-    const trimmed = postText.trim();
-    if (!trimmed && !postImageUrl) return;
-
-    const post: CommunityPost = {
-      id: makeId("community-post"),
-      username: "mason",
-      displayName: "Mason",
-      caption: trimmed,
-      imageUrl: postImageUrl || undefined,
-      createdAt: new Date().toISOString(),
-      likes: 0,
-    };
-
-    setPosts((current) => [post, ...current]);
-    setPostText("");
-    setPostImageUrl("");
-  }
-
-  function togglePostLike(postId: string) {
-    const wasLiked = likedPosts.includes(postId);
-
-    setLikedPosts((current) =>
-      wasLiked
-        ? current.filter((id) => id !== postId)
-        : [...current, postId],
-    );
-
-    setPosts((current) =>
-      current.map((post) =>
-        post.id === postId
-          ? {
-              ...post,
-              likes: Math.max(
-                0,
-                post.likes + (wasLiked ? -1 : 1),
-              ),
-            }
-          : post,
-      ),
-    );
-  }
-
-  function sendMessage() {
-    if (!community) return;
-
-    const trimmed = message.trim();
-    if (!trimmed && !chatImageUrl) return;
-
-    const nextMessage: CommunityMessage = {
-      id: makeId("community-message"),
-      username: "mason",
-      text: trimmed,
-      imageUrl: chatImageUrl || undefined,
-      createdAt: new Date().toISOString(),
-    };
-
-    setMessages((current) => [...current, nextMessage]);
-    setMessage("");
-    setChatImageUrl("");
-  }
-
-  function saveCommunitySettings() {
-    if (!community || !draftName.trim()) return;
-
-    const updated: Community = {
-      ...community,
-      name: draftName.trim(),
-      description: draftDescription.trim(),
-      private: draftPrivate,
-      avatarUrl: draftAvatarUrl || undefined,
-    };
-
-    onUpdateCommunity(updated);
-    setMemberCount(updated.members);
-    setSettingsOpen(false);
-  }
-
-  if (!community) {
-    return (
-      <div className="p-4">
-        <div
-          className={`rounded-3xl border p-8 text-center ${
-            darkMode
-              ? "border-white/[.08] bg-neutral-900"
-              : "border-black/[.06] bg-white"
-          }`}
-        >
-          <h2 className="font-semibold">Community not found</h2>
-          <p className="mt-1 text-sm text-neutral-500">
-            Go back to Discover and choose a community.
-          </p>
-          <button
-            onClick={onBack}
-            className="mt-5 rounded-full bg-black px-5 py-3 text-sm font-semibold text-white"
-          >
-            Back to Discover
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (chatOpen) {
-    return (
-      <div className="mx-auto max-w-2xl p-4">
-        <button
-          onClick={onCloseChat}
-          className="mb-4 text-sm font-semibold"
-        >
-          ← Back to community
-        </button>
-
-        <div
-          className={`flex min-h-[calc(100vh-130px)] flex-col overflow-hidden rounded-3xl border ${
-            darkMode
-              ? "border-white/[.08] bg-neutral-900"
-              : "border-black/[.06] bg-white"
-          }`}
-        >
-          <div
-            className={`flex items-center gap-3 border-b p-4 ${
-              darkMode
-                ? "border-white/[.08]"
-                : "border-black/[.06]"
-            }`}
-          >
-            <CommunityAvatar community={community} />
-            <div>
-              <div className="font-semibold">{community.name}</div>
-              <div className="text-xs text-neutral-500">
-                {memberCount} members · Community chat
-              </div>
-            </div>
-          </div>
-
-          <div className="flex-1 space-y-3 overflow-y-auto p-4">
-            {messages.length === 0 ? (
-              <div className="flex min-h-72 items-center justify-center text-center">
-                <div>
-                  <div className="font-semibold">No messages yet</div>
-                  <div className="mt-1 text-sm text-neutral-500">
-                    Be the first to say something.
-                  </div>
-                </div>
-              </div>
-            ) : (
-              messages.map((item) => (
-                <div key={item.id} className="flex gap-3">
-                  <AvatarLetter letter={item.username[0] || "U"} />
-                  <div
-                    className={`max-w-[80%] rounded-2xl px-4 py-3 ${
-                      darkMode ? "bg-neutral-800" : "bg-neutral-100"
-                    }`}
-                  >
-                    <div className="text-xs font-semibold">@{item.username}</div>
-                    {item.text && (
-                      <div className="mt-1 text-sm">{item.text}</div>
-                    )}
-                    {item.imageUrl && (
-                      <img
-                        src={item.imageUrl}
-                        alt=""
-                        className="mt-2 max-h-72 rounded-2xl object-cover"
-                      />
-                    )}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-
-          <div
-            className={`border-t p-4 ${
-              darkMode
-                ? "border-white/[.08]"
-                : "border-black/[.06]"
-            }`}
-          >
-            {chatImageUrl && (
-              <div className="mb-3 relative w-fit">
-                <img
-                  src={chatImageUrl}
-                  alt=""
-                  className="h-24 w-24 rounded-2xl object-cover"
-                />
-                <button
-                  onClick={() => setChatImageUrl("")}
-                  className="absolute -right-2 -top-2 rounded-full bg-black px-2 py-1 text-xs text-white"
-                >
-                  ✕
-                </button>
-              </div>
-            )}
-
-            <div className="flex gap-2">
-              <label className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full bg-neutral-100 text-lg dark:bg-neutral-800">
-                ＋
-                <input
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(event) =>
-                    handleImage(event, setChatImageUrl)
-                  }
-                />
-              </label>
-
-              <input
-                value={message}
-                onChange={(event) => setMessage(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") sendMessage();
-                }}
-                placeholder="Message the community..."
-                className={`flex-1 rounded-full px-4 py-3 text-sm outline-none ${
-                  darkMode
-                    ? "bg-neutral-800 text-white placeholder:text-neutral-500"
-                    : "bg-neutral-100"
-                }`}
-              />
-
-              <button
-                onClick={sendMessage}
-                disabled={!message.trim() && !chatImageUrl}
-                className="rounded-full bg-black px-5 py-3 text-sm font-semibold text-white disabled:opacity-40"
-              >
-                Send
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="mx-auto max-w-3xl space-y-5 p-4">
-      <div className="flex items-center justify-between">
-        <button onClick={onBack} className="text-sm font-semibold">
-          ← Discover
-        </button>
-
-        <button
-          onClick={() => setSettingsOpen(true)}
-          className="rounded-full border px-4 py-2 text-sm font-semibold"
-        >
-          ⚙ Community settings
-        </button>
-      </div>
-
-      <section
-        className={`overflow-hidden rounded-3xl border ${
-          darkMode
-            ? "border-white/[.08] bg-neutral-900"
-            : "border-black/[.06] bg-white"
-        }`}
-      >
-        <div className="h-40 bg-gradient-to-r from-blue-500 via-purple-500 to-pink-500" />
-
-        <div className="relative px-5 pb-6">
-          <div className="-mt-12">
-            <div
-              className={`w-fit rounded-full p-1 ${
-                darkMode ? "bg-neutral-900" : "bg-white"
-              }`}
-            >
-              <CommunityAvatar community={community} extraLarge />
-            </div>
-          </div>
-
-          <div className="mt-4 flex items-center gap-2">
-            <h1 className="text-2xl font-bold">{community.name}</h1>
-            {community.private && <span title="Private community">🔒</span>}
-          </div>
-
-          <p className="mt-2 text-sm leading-6 text-neutral-500">
-            {community.description || "No description yet."}
-          </p>
-
-          <div className="mt-3 text-xs text-neutral-500">
-            {memberCount} {memberCount === 1 ? "member" : "members"} · {community.private ? "Private" : "Public"}
-          </div>
-
-          <div className="mt-5 grid gap-2 sm:grid-cols-2">
-            <button
-              onClick={toggleJoin}
-              className={`rounded-full py-3 text-sm font-semibold ${
-                joined
-                  ? darkMode
-                    ? "bg-neutral-800"
-                    : "bg-neutral-100"
-                  : "bg-black text-white"
-              }`}
-            >
-              {joined ? "Leave community" : "Join community"}
-            </button>
-
-            <button
-              onClick={onOpenChat}
-              disabled={!joined}
-              className="rounded-full border py-3 text-sm font-semibold disabled:opacity-40"
-            >
-              💬 Community chat
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <section
-        className={`rounded-3xl border p-5 ${
-          darkMode
-            ? "border-white/[.08] bg-neutral-900"
-            : "border-black/[.06] bg-white"
-        }`}
-      >
-        <div className="flex items-center justify-between">
-          <h2 className="text-lg font-bold">Community posts</h2>
-          <span className="text-xs text-neutral-500">{posts.length}</span>
-        </div>
-
-        <label className="mt-4 flex cursor-pointer items-center justify-center rounded-2xl border-2 border-dashed p-5 text-sm font-semibold">
-          {postImageUrl ? "Photo selected" : "＋ Add a photo"}
-          <input
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={(event) => handleImage(event, setPostImageUrl)}
-          />
-        </label>
-
-        {postImageUrl && (
-          <div className="relative mt-3 w-fit">
-            <img
-              src={postImageUrl}
-              alt=""
-              className="max-h-72 rounded-2xl object-cover"
-            />
-            <button
-              onClick={() => setPostImageUrl("")}
-              className="absolute -right-2 -top-2 rounded-full bg-black px-2 py-1 text-xs text-white"
-            >
-              ✕
-            </button>
-          </div>
-        )}
-
-        <textarea
-          value={postText}
-          onChange={(event) => setPostText(event.target.value)}
-          placeholder="Post something to this community..."
-          className={`mt-3 min-h-28 w-full rounded-2xl p-4 text-sm outline-none ${
-            darkMode ? "bg-neutral-800 text-white" : "bg-neutral-100"
-          }`}
-        />
-
-        <button
-          onClick={createCommunityPost}
-          disabled={!postText.trim() && !postImageUrl}
-          className="mt-3 w-full rounded-full bg-black py-3 text-sm font-semibold text-white disabled:opacity-40"
-        >
-          Post to community
-        </button>
-
-        <div className="mt-5 space-y-3">
-          {posts.length === 0 ? (
-            <div
-              className={`rounded-2xl p-8 text-center ${
-                darkMode ? "bg-neutral-800" : "bg-neutral-50"
-              }`}
-            >
-              <div className="font-semibold">No community posts yet</div>
-              <div className="mt-1 text-sm text-neutral-500">
-                Be the first to post here.
-              </div>
-            </div>
-          ) : (
-            posts.map((post) => {
-              const liked = likedPosts.includes(post.id);
-
-              return (
-                <article
-                  key={post.id}
-                  className={`rounded-2xl border p-4 ${
-                    darkMode
-                      ? "border-white/[.08]"
-                      : "border-black/[.06]"
-                  }`}
-                >
-                  <div className="text-sm font-semibold">{post.displayName}</div>
-                  <div className="text-xs text-neutral-500">
-                    @{post.username} · {formatDate(post.createdAt)}
-                  </div>
-
-                  {post.caption && (
-                    <p className="mt-3 text-base leading-6">{post.caption}</p>
-                  )}
-
-                  {post.imageUrl && (
-                    <img
-                      src={post.imageUrl}
-                      alt=""
-                      className="mt-3 max-h-96 w-full rounded-2xl object-cover"
-                    />
-                  )}
-
-                  <button
-                    onClick={() => togglePostLike(post.id)}
-                    className="mt-3 text-sm font-semibold"
-                  >
-                    {liked ? "♥" : "♡"} {post.likes}
-                  </button>
-                </article>
-              );
-            })
-          )}
-        </div>
-      </section>
-
-      {settingsOpen && (
-        <div
-          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
-          onClick={() => setSettingsOpen(false)}
-        >
-          <div
-            className={`w-full max-w-lg rounded-3xl p-5 shadow-2xl ${
-              darkMode ? "bg-neutral-900 text-white" : "bg-white text-black"
-            }`}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-xl font-bold">Community settings</h2>
-              <button onClick={() => setSettingsOpen(false)}>✕</button>
-            </div>
-
-            <label className="mt-5 flex cursor-pointer items-center gap-3">
-              <CommunityAvatar
-                community={{
-                  ...community,
-                  avatarUrl: draftAvatarUrl || undefined,
-                }}
-                extraLarge
-              />
-              <span className="text-sm font-semibold">Change community picture</span>
-              <input
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={(event) => handleImage(event, setDraftAvatarUrl)}
-              />
-            </label>
-
-            <input
-              value={draftName}
-              onChange={(event) => setDraftName(event.target.value)}
-              placeholder="Community name"
-              className={`mt-5 w-full rounded-2xl px-4 py-3 text-sm outline-none ${
-                darkMode ? "bg-neutral-800" : "bg-neutral-100"
-              }`}
-            />
-
-            <textarea
-              value={draftDescription}
-              onChange={(event) => setDraftDescription(event.target.value)}
-              placeholder="Description"
-              className={`mt-3 min-h-28 w-full rounded-2xl p-4 text-sm outline-none ${
-                darkMode ? "bg-neutral-800" : "bg-neutral-100"
-              }`}
-            />
-
-            <label className="mt-3 flex items-center justify-between rounded-2xl bg-neutral-100 p-4 dark:bg-neutral-800">
-              <div>
-                <div className="font-semibold">Private community</div>
-                <div className="text-xs text-neutral-500">Members need approval.</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={draftPrivate}
-                onChange={(event) => setDraftPrivate(event.target.checked)}
-                className="h-5 w-5"
-              />
-            </label>
-
-            <button
-              onClick={saveCommunitySettings}
-              disabled={!draftName.trim()}
-              className="mt-4 w-full rounded-full bg-black py-3 text-sm font-semibold text-white disabled:opacity-40"
-            >
-              Save community settings
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function formatDate(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-
-  return date.toLocaleDateString(undefined, {
+const memberKey = (communityId: string, userId: string) => `${communityId}__${userId}`;
+
+function dateLabel(value?: { seconds?: number } | null) {
+  if (!value?.seconds) return "just now";
+  return new Date(value.seconds * 1000).toLocaleDateString(undefined, {
     day: "numeric",
     month: "short",
   });
 }
 
-function CommunityAvatar({
+export default function CommunityPage({
   community,
-  extraLarge = false,
-}: {
-  community: Community;
-  extraLarge?: boolean;
-}) {
-  const size = extraLarge
-    ? "h-24 w-24 text-3xl"
-    : "h-10 w-10 text-sm";
+  user,
+  chatOpen,
+  onBack,
+  onOpenChat,
+  onCloseChat,
+  onUpdateCommunity,
+}: CommunityPageProps) {
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [members, setMembers] = useState<CommunityMember[]>([]);
+  const [joined, setJoined] = useState(false);
+  const [posts, setPosts] = useState<CommunityPost[]>([]);
+  const [messages, setMessages] = useState<CommunityMessage[]>([]);
+  const [likedPostIds, setLikedPostIds] = useState<string[]>([]);
+  const [likeCounts, setLikeCounts] = useState<Record<string, number>>({});
+  const [postText, setPostText] = useState("");
+  const [postFile, setPostFile] = useState<File | null>(null);
+  const [postPreview, setPostPreview] = useState<string | null>(null);
+  const [messageText, setMessageText] = useState("");
+  const [messageFile, setMessageFile] = useState<File | null>(null);
+  const [messagePreview, setMessagePreview] = useState<string | null>(null);
+  const [savingPost, setSavingPost] = useState(false);
+  const [sendingMessage, setSendingMessage] = useState(false);
+  const [communityError, setCommunityError] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [draftName, setDraftName] = useState(community.name ?? "");
+  const [draftDescription, setDraftDescription] = useState(community.description ?? "");
+  const [draftPrivacy, setDraftPrivacy] = useState<"public" | "private">(community.privacy ?? "public");
 
-  if (community.avatarUrl) {
+  const isModerator = community.ownerId === user.uid || Boolean(community.moderatorIds?.includes(user.uid));
+
+  useEffect(() => {
+    setDraftName(community.name ?? "");
+    setDraftDescription(community.description ?? "");
+    setDraftPrivacy(community.privacy ?? "public");
+    setCommunityError(null);
+  }, [community.id, community.name, community.description]);
+
+  useEffect(() => {
+    const unsubscribe = onSnapshot(doc(db, "users", user.uid), (snapshot) => {
+      setProfile(snapshot.exists() ? snapshot.data() as UserProfile : null);
+    });
+    return () => unsubscribe();
+  }, [user.uid]);
+
+  useEffect(() => {
+    const unsubscribe = onSnapshot(
+      query(collection(db, "communityMembers"), where("communityId", "==", community.id)),
+      (snapshot) => {
+        const next = snapshot.docs.map((item) => ({
+          id: item.id,
+          ...(item.data() as Omit<CommunityMember, "id">),
+        }));
+        setMembers(next);
+        setJoined(next.some((item) => item.userId === user.uid));
+      },
+      (error) => setCommunityError(error.message),
+    );
+    return () => unsubscribe();
+  }, [community.id, user.uid]);
+
+  useEffect(() => {
+    const unsubscribe = onSnapshot(
+      query(collection(db, "communityPosts"), where("communityId", "==", community.id)),
+      (snapshot) => {
+        const next = snapshot.docs.map((item) => ({
+          id: item.id,
+          ...(item.data() as Omit<CommunityPost, "id">),
+        }));
+        next.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+        setPosts(next);
+      },
+      (error) => setCommunityError(error.message),
+    );
+    return () => unsubscribe();
+  }, [community.id]);
+
+  useEffect(() => {
+    if (!joined) {
+      setMessages([]);
+      return;
+    }
+
+    const unsubscribe = onSnapshot(
+      query(collection(db, "communityMessages"), where("communityId", "==", community.id)),
+      (snapshot) => {
+        const next = snapshot.docs.map((item) => ({
+          id: item.id,
+          ...(item.data() as Omit<CommunityMessage, "id">),
+        }));
+        next.sort((a, b) => (a.createdAt?.seconds ?? 0) - (b.createdAt?.seconds ?? 0));
+        setMessages(next);
+      },
+      (error) => setCommunityError(error.message),
+    );
+    return () => unsubscribe();
+  }, [community.id, joined]);
+
+  useEffect(() => {
+    const unsubscribe = onSnapshot(
+      query(collection(db, "communityPostLikes"), where("communityId", "==", community.id)),
+      (snapshot) => {
+        const counts: Record<string, number> = {};
+        const mine: string[] = [];
+        snapshot.docs.forEach((item) => {
+          const data = item.data();
+          const postId = String(data.postId ?? "");
+          if (!postId) return;
+          counts[postId] = (counts[postId] ?? 0) + 1;
+          if (data.userId === user.uid) mine.push(postId);
+        });
+        setLikeCounts(counts);
+        setLikedPostIds(mine);
+      },
+      (error) => setCommunityError(error.message),
+    );
+    return () => unsubscribe();
+  }, [community.id, user.uid]);
+
+  const memberCount = members.length;
+  const canInteract = joined;
+
+  const memberLabel = useMemo(
+    () => `${memberCount} ${memberCount === 1 ? "member" : "members"}`,
+    [memberCount],
+  );
+
+  async function toggleJoin() {
+    setCommunityError(null);
+    const ref = doc(db, "communityMembers", memberKey(community.id, user.uid));
+    try {
+      if (joined) {
+        await deleteDoc(ref);
+        setJoined(false);
+      } else {
+        await setDoc(ref, {
+          communityId: community.id,
+          userId: user.uid,
+          role: "member",
+          createdAt: new Date(),
+        });
+        setJoined(true);
+      }
+    } catch (error) {
+      console.error("Community membership failed", error);
+      setCommunityError("Could not update your membership right now.");
+    }
+  }
+
+  async function createPost() {
+    if (!canInteract || (!postText.trim() && !postFile)) return;
+    setSavingPost(true);
+    setCommunityError(null);
+    try {
+      let imageUrl: string | null = null;
+      let videoUrl: string | null = null;
+      let mediaType: "image" | "video" | null = null;
+
+      if (postFile) {
+        const upload = await uploadCommunityMedia(user.uid, community.id, postFile);
+        mediaType = upload.mediaType;
+        if (upload.mediaType === "image") imageUrl = upload.url;
+        else videoUrl = upload.url;
+      }
+
+      await addDoc(collection(db, "communityPosts"), {
+        communityId: community.id,
+        authorId: user.uid,
+        authorUsername: profile?.username ?? user.email?.split("@")[0] ?? "user",
+        authorName: profile?.displayName ?? user.displayName ?? "Vibe user",
+        caption: postText.trim(),
+        imageUrl,
+        videoUrl,
+        mediaType,
+        likeCount: 0,
+        createdAt: new Date(),
+      });
+
+      setPostText("");
+      setPostFile(null);
+      setPostPreview(null);
+    } catch (error) {
+      console.error("Community post failed", error);
+      setCommunityError("Could not post to this community right now.");
+    } finally {
+      setSavingPost(false);
+    }
+  }
+
+  async function sendMessage() {
+    if (!canInteract || (!messageText.trim() && !messageFile)) return;
+    setSendingMessage(true);
+    setCommunityError(null);
+    try {
+      let imageUrl: string | null = null;
+      if (messageFile) {
+        const upload = await uploadCommunityMedia(user.uid, community.id, messageFile);
+        imageUrl = upload.url;
+      }
+
+      await addDoc(collection(db, "communityMessages"), {
+        communityId: community.id,
+        senderId: user.uid,
+        senderUsername: profile?.username ?? user.email?.split("@")[0] ?? "user",
+        senderName: profile?.displayName ?? user.displayName ?? "Vibe user",
+        text: messageText.trim(),
+        imageUrl,
+        createdAt: new Date(),
+      });
+
+      setMessageText("");
+      setMessageFile(null);
+      setMessagePreview(null);
+    } catch (error) {
+      console.error("Community message failed", error);
+      setCommunityError("Could not send that message right now.");
+    } finally {
+      setSendingMessage(false);
+    }
+  }
+
+  async function toggleLike(post: CommunityPost) {
+    if (!canInteract) return;
+    const likeId = `${post.id}__${user.uid}`;
+    const ref = doc(db, "communityPostLikes", likeId);
+    try {
+      if (likedPostIds.includes(post.id)) {
+        await deleteDoc(ref);
+      } else {
+        await setDoc(ref, {
+          postId: post.id,
+          communityId: community.id,
+          userId: user.uid,
+          createdAt: new Date(),
+        });
+      }
+    } catch (error) {
+      console.error("Community like failed", error);
+      setCommunityError("Could not update that like right now.");
+    }
+  }
+
+  async function handleDeleteCommunity() {
+    if (community.ownerId !== user.uid) return;
+    const confirmed = window.confirm(
+      `Delete “${community.name || "this community"}”? This cannot be undone.`,
+    );
+    if (!confirmed) return;
+
+    try {
+      await deleteCommunity(community.id, user.uid);
+      setSettingsOpen(false);
+      onBack();
+    } catch (error) {
+      console.error("Community deletion failed", error);
+      setCommunityError("Could not delete this community right now.");
+    }
+  }
+
+  async function saveSettings() {
+    if (!isModerator || !draftName.trim()) return;
+    try {
+      await updateCommunity(community.id, {
+        name: draftName.trim(),
+        description: draftDescription.trim(),
+        privacy: draftPrivacy,
+      });
+      onUpdateCommunity({
+        ...community,
+        name: draftName.trim(),
+        description: draftDescription.trim(),
+        privacy: draftPrivacy,
+      });
+      setSettingsOpen(false);
+    } catch (error) {
+      console.error("Community settings failed", error);
+      setCommunityError("Could not save community settings right now.");
+    }
+  }
+
+  function chooseFile(file: File | null, setFile: (value: File | null) => void, setPreview: (value: string | null) => void) {
+    if (!file) return;
+    if (!file.type.startsWith("image/") && !file.type.startsWith("video/")) return;
+    setFile(file);
+    setPreview(URL.createObjectURL(file));
+  }
+
+  if (chatOpen) {
     return (
-      <div
-        className={`overflow-hidden rounded-full bg-neutral-200 ${size}`}
-      >
-        <img
-          src={community.avatarUrl}
-          alt=""
-          className="h-full w-full object-cover"
-        />
+      <div className="mx-auto max-w-3xl pb-20">
+        <button onClick={onCloseChat} className="mb-4 rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm font-semibold text-white">← Community</button>
+        <div className="overflow-hidden rounded-[28px] border border-white/10 bg-[#101319]">
+          <div className="border-b border-white/10 p-5">
+            <h1 className="text-xl font-bold text-white">{community.name}</h1>
+            <p className="mt-1 text-sm text-[#8993a6]">{memberLabel} · Community chat</p>
+          </div>
+          <div className="min-h-[420px] space-y-3 overflow-y-auto p-5">
+            {messages.length === 0 ? (
+              <div className="flex min-h-[360px] items-center justify-center text-center text-sm text-[#8993a6]">No messages yet. Be the first to say something.</div>
+            ) : messages.map((item) => (
+              <div key={item.id} className={`flex ${item.senderId === user.uid ? "justify-end" : "justify-start"}`}>
+                <div className={`max-w-[80%] rounded-2xl px-4 py-3 ${item.senderId === user.uid ? "bg-[#7c5cff] text-white" : "bg-white/5 text-[#edf3ff]"}`}>
+                  <div className="text-[11px] font-semibold opacity-70">@{item.senderUsername || "user"}</div>
+                  {item.text && <div className="mt-1 text-sm leading-6">{item.text}</div>}
+                  {item.imageUrl && <img src={item.imageUrl} alt="" className="mt-2 max-h-72 rounded-2xl object-cover" />}
+                  <div className="mt-1 text-[10px] opacity-50">{dateLabel(item.createdAt)}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+          {communityError && <div className="mx-5 mb-3 rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">{communityError}</div>}
+          <div className="border-t border-white/10 p-4">
+            {messagePreview && <img src={messagePreview} alt="" className="mb-3 h-24 rounded-2xl object-cover" />}
+            <div className="flex gap-2">
+              <label className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white/5 text-lg text-white">＋<input type="file" accept="image/*,video/*" className="hidden" onChange={(event) => chooseFile(event.target.files?.[0] ?? null, setMessageFile, setMessagePreview)} /></label>
+              <input value={messageText} onChange={(event) => setMessageText(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} disabled={!canInteract || sendingMessage} placeholder={canInteract ? "Message the community..." : "Join the community to chat"} className="min-w-0 flex-1 rounded-full border border-white/10 bg-[#171b23] px-4 py-3 text-sm text-white outline-none placeholder:text-[#7f899b]" />
+              <button onClick={() => void sendMessage()} disabled={!canInteract || sendingMessage || (!messageText.trim() && !messageFile)} className="rounded-full bg-[#7c5cff] px-5 py-3 text-sm font-semibold text-white disabled:opacity-40">{sendingMessage ? "Sending..." : "Send"}</button>
+            </div>
+          </div>
+        </div>
       </div>
     );
   }
 
   return (
-    <div
-      className={`flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-blue-500 via-purple-500 to-pink-500 font-bold text-white ${size}`}
-    >
-      {community.name[0]?.toUpperCase() || "C"}
-    </div>
-  );
-}
+    <div className="mx-auto max-w-4xl space-y-5 pb-20">
+      <div className="flex items-center justify-between gap-3">
+        <button onClick={onBack} className="rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm font-semibold text-white">← Communities</button>
+        {isModerator && <button onClick={() => setSettingsOpen(true)} className="rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm font-semibold text-white">⚙ Settings</button>}
+      </div>
 
-function AvatarLetter({ letter }: { letter: string }) {
-  return (
-    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-pink-500 via-purple-500 to-blue-500 text-xs font-bold text-white">
-      {letter.toUpperCase()}
+      <section className="overflow-hidden rounded-[28px] border border-white/10 bg-[#101319]">
+        <div className="h-40 bg-gradient-to-br from-[#171a24] via-[#34285d] to-[#101319]" />
+        <div className="px-5 pb-6">
+          <div className="-mt-10 flex items-end justify-between gap-4">
+            <div className="flex h-20 w-20 items-center justify-center rounded-full border-4 border-[#101319] bg-[#7c5cff] text-2xl font-black text-white">{community.name?.[0]?.toUpperCase() ?? "C"}</div>
+            <button onClick={() => void toggleJoin()} className={`rounded-full px-5 py-2.5 text-sm font-semibold ${joined ? "border border-white/10 bg-white/5 text-white" : "bg-[#7c5cff] text-white"}`}>{joined ? "Leave community" : "Join community"}</button>
+          </div>
+          <h1 className="mt-4 text-2xl font-black text-white">{community.name || "Community"}</h1>
+          <p className="mt-2 max-w-2xl text-sm leading-6 text-[#cbd3e2]">{community.description || "No description yet."}</p>
+          <div className="mt-3 text-xs text-[#8993a6]">{memberLabel} · {community.privacy || "public"}</div>
+          {communityError && <div className="mt-4 rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">{communityError}</div>}
+          <button onClick={onOpenChat} disabled={!canInteract} className="mt-5 w-full rounded-full border border-white/10 bg-white/5 py-3 text-sm font-semibold text-white disabled:opacity-40">💬 Open community chat</button>
+        </div>
+      </section>
+
+      <section className="rounded-[28px] border border-white/10 bg-[#101319] p-5">
+        <div className="flex items-center justify-between"><h2 className="text-lg font-bold text-white">Community posts</h2><span className="text-xs text-[#8993a6]">{posts.length}</span></div>
+        <textarea value={postText} onChange={(event) => setPostText(event.target.value)} disabled={!canInteract || savingPost} placeholder={canInteract ? "Post something to this community..." : "Join the community to post"} className="mt-4 min-h-28 w-full resize-none rounded-2xl border border-white/10 bg-[#171b23] p-4 text-sm text-white outline-none placeholder:text-[#7f899b]" />
+        {postPreview && <div className="mt-3"><img src={postPreview} alt="Preview" className="max-h-72 rounded-2xl object-cover" /></div>}
+        <div className="mt-3 flex gap-2">
+          <label className="flex cursor-pointer items-center justify-center rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm font-semibold text-white">＋ Media<input type="file" accept="image/*,video/*" className="hidden" onChange={(event) => chooseFile(event.target.files?.[0] ?? null, setPostFile, setPostPreview)} /></label>
+          <button onClick={() => void createPost()} disabled={!canInteract || savingPost || (!postText.trim() && !postFile)} className="flex-1 rounded-full bg-[#7c5cff] py-2.5 text-sm font-semibold text-white disabled:opacity-40">{savingPost ? "Posting..." : "Post to community"}</button>
+        </div>
+
+        <div className="mt-5 space-y-3">
+          {posts.length === 0 ? <div className="rounded-2xl bg-white/5 p-8 text-center text-sm text-[#8993a6]">No community posts yet.</div> : posts.map((post) => {
+            const liked = likedPostIds.includes(post.id);
+            return <article key={post.id} className="rounded-2xl border border-white/10 bg-[#171b23] p-4">
+              <div className="text-sm font-semibold text-white">{post.authorName || "Vibe user"}</div>
+              <div className="text-xs text-[#8993a6]">@{post.authorUsername || "user"} · {dateLabel(post.createdAt)}</div>
+              {post.caption && <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-[#e4e9f4]">{post.caption}</p>}
+              {post.imageUrl && <img src={post.imageUrl} alt="Community post" className="mt-3 max-h-[520px] w-full rounded-2xl object-cover" />}
+              {post.videoUrl && <video src={post.videoUrl} controls className="mt-3 max-h-[520px] w-full rounded-2xl bg-black" />}
+              <button onClick={() => void toggleLike(post)} disabled={!canInteract} className="mt-3 rounded-full bg-white/5 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-40">{liked ? "♥" : "♡"} {likeCounts[post.id] ?? 0}</button>
+            </article>;
+          })}
+        </div>
+      </section>
+
+      {settingsOpen && isModerator && <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={() => setSettingsOpen(false)}>
+        <div className="w-full max-w-lg rounded-[28px] border border-white/10 bg-[#101319] p-5 text-white" onClick={(event) => event.stopPropagation()}>
+          <div className="flex items-center justify-between"><h2 className="text-xl font-bold">Community settings</h2><button onClick={() => setSettingsOpen(false)}>✕</button></div>
+          <input value={draftName} onChange={(event) => setDraftName(event.target.value)} placeholder="Community name" className="mt-5 w-full rounded-2xl border border-white/10 bg-[#171b23] px-4 py-3 text-sm outline-none" />
+          <textarea value={draftDescription} onChange={(event) => setDraftDescription(event.target.value)} placeholder="Description" className="mt-3 min-h-28 w-full rounded-2xl border border-white/10 bg-[#171b23] p-4 text-sm outline-none" />
+
+          <label className="mt-3 block text-sm font-semibold text-white">Privacy</label>
+          <select
+            value={draftPrivacy}
+            onChange={(event) => setDraftPrivacy(event.target.value as "public" | "private")}
+            className="mt-2 w-full rounded-2xl border border-white/10 bg-[#171b23] px-4 py-3 text-sm text-white outline-none"
+          >
+            <option value="public">Public — anyone can view posts</option>
+            <option value="private">Private — only members can view posts and chat</option>
+          </select>
+
+          <button onClick={() => void saveSettings()} disabled={!draftName.trim()} className="mt-4 w-full rounded-full bg-[#7c5cff] py-3 text-sm font-semibold disabled:opacity-40">Save settings</button>
+          {community.ownerId === user.uid && (
+            <button
+              type="button"
+              onClick={() => void handleDeleteCommunity()}
+              className="mt-3 w-full rounded-full border border-red-400/30 bg-red-500/10 py-3 text-sm font-semibold text-red-300 transition hover:bg-red-500/15"
+            >
+              Delete community
+            </button>
+          )}
+        </div>
+      </div>}
     </div>
   );
 }

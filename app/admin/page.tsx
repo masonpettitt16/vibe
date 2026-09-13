@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 type UserProfile = {
+  uid: string;
   username: string;
   name: string;
   bio: string;
@@ -43,6 +44,8 @@ type Report = {
   id: string;
   postId?: string;
   userId?: string;
+  targetType?: "post" | "comment";
+  targetId?: string;
   reason: string;
   status: "open" | "resolved";
   createdAt: string;
@@ -119,6 +122,20 @@ function writeStored<T>(key: string, value: T) {
   }
 }
 
+function firestoreDateToString(value: unknown) {
+  if (!value) return "";
+  if (typeof value === "string") return value;
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "object" && value !== null && "toDate" in value) {
+    const toDate = (value as { toDate?: () => Date }).toDate;
+    if (typeof toDate === "function") {
+      const date = toDate();
+      return date instanceof Date ? date.toISOString() : "";
+    }
+  }
+  return "";
+}
+
 function formatDate(value?: string) {
   if (!value) {
     return "—";
@@ -143,8 +160,10 @@ export default function AdminPage() {
     useState<AdminSection>("Dashboard");
 
   const [localOnly, setLocalOnly] = useState(true);
+  const [adminError, setAdminError] = useState<string | null>(null);
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [firebaseUsers, setFirebaseUsers] = useState<UserProfile[]>([]);
   const [posts, setPosts] = useState<Post[]>([]);
   const [communities, setCommunities] =
     useState<Community[]>([]);
@@ -164,6 +183,43 @@ export default function AdminPage() {
     useState<string | null>(null);
 
   useEffect(() => {
+    if (!localOnly) return;
+
+    let cancelled = false;
+
+    async function loadAdminData() {
+      try {
+        const response = await fetch("/api/admin?action=bootstrap", {
+          cache: "no-store",
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data?.error || "Could not load admin data.");
+        }
+        if (cancelled) return;
+
+        setFirebaseUsers(data.users ?? []);
+        setPosts(data.posts ?? []);
+        setReports(data.reports ?? []);
+        setCommunities(data.communities ?? []);
+        setProfile(data.users?.[0] ?? null);
+        setAdminError(null);
+      } catch (error) {
+        console.error("Admin data load failed:", error);
+        if (!cancelled) {
+          setAdminError(error instanceof Error ? error.message : "Could not load admin data.");
+        }
+      }
+    }
+
+    void loadAdminData();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [localOnly]);
+
+  useEffect(() => {
     if (typeof window === "undefined") {
       return;
     }
@@ -178,33 +234,6 @@ export default function AdminPage() {
         hostname === "::1",
     );
 
-    setProfile(
-      readStored<UserProfile | null>(
-        "vibe-profile",
-        null,
-      ),
-    );
-
-    setPosts(
-      readStored<Post[]>(
-        "vibe-posts",
-        [],
-      ),
-    );
-
-    setCommunities(
-      readStored<Community[]>(
-        "vibe-communities",
-        [],
-      ),
-    );
-
-    setReports(
-      readStored<Report[]>(
-        "vibe-reports",
-        [],
-      ),
-    );
 
     setEasterEggs(
       readStored<EasterEggSettings>(
@@ -243,25 +272,21 @@ export default function AdminPage() {
     );
   }, [siteSettings, localOnly]);
 
-  useEffect(() => {
-    if (!localOnly) {
-      return;
+  const uniqueUsers = useMemo(() => {
+    if (firebaseUsers.length > 0) {
+      return firebaseUsers.map((user) => ({
+        username: user.username,
+        name: user.name,
+        school: user.school,
+        verified: Boolean(user.verified),
+        privateAccount: Boolean(user.privateAccount),
+        avatarUrl: user.avatarUrl,
+      }));
     }
 
-    writeStored("vibe-reports", reports);
-  }, [reports, localOnly]);
-
-  const uniqueUsers = useMemo(() => {
     const users = new Map<
       string,
-      {
-        username: string;
-        name: string;
-        school: string;
-        verified: boolean;
-        privateAccount: boolean;
-        avatarUrl?: string;
-      }
+      { username: string; name: string; school: string; verified: boolean; privateAccount: boolean; avatarUrl?: string }
     >();
 
     if (profile) {
@@ -275,20 +300,8 @@ export default function AdminPage() {
       });
     }
 
-    for (const post of posts) {
-      if (!users.has(post.username)) {
-        users.set(post.username, {
-          username: post.username,
-          name: post.name,
-          school: post.school || "",
-          verified: false,
-          privateAccount: false,
-        });
-      }
-    }
-
     return Array.from(users.values());
-  }, [profile, posts]);
+  }, [firebaseUsers, profile]);
 
   const filteredUsers = uniqueUsers.filter((user) => {
     const query = userSearch.trim().toLowerCase();
@@ -324,50 +337,91 @@ export default function AdminPage() {
     ),
   );
 
-  function toggleVerified(username: string) {
-    if (!profile || username !== profile.username) {
+  async function adminAction(action: string, payload: Record<string, unknown> = {}) {
+    const response = await fetch("/api/admin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, ...payload }),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data?.error || "Admin action failed.");
+    }
+    return data;
+  }
+
+  async function toggleVerified(username: string) {
+    const target = firebaseUsers.find((item) => item.username === username);
+    if (!target) {
+      setAdminError("User not found.");
       return;
     }
 
-    const nextProfile: UserProfile = {
-      ...profile,
-      verified: !profile.verified,
-    };
-
-    setProfile(nextProfile);
-    writeStored("vibe-profile", nextProfile);
+    try {
+      const data = await adminAction("setVerified", {
+        userId: target.uid,
+        verified: !target.verified,
+      });
+      setFirebaseUsers((current) =>
+        current.map((user) =>
+          user.uid === target.uid ? { ...user, verified: data.verified } : user,
+        ),
+      );
+      setAdminError(null);
+    } catch (error) {
+      console.error("Verification update failed:", error);
+      setAdminError(error instanceof Error ? error.message : "Could not update verification.");
+    }
   }
 
-  function resolveReport(reportId: string) {
-    setReports((current) =>
-      current.map((report) =>
-        report.id === reportId
-          ? {
-              ...report,
-              status: "resolved",
-            }
-          : report,
-      ),
-    );
+  async function resolveReport(reportId: string) {
+    try {
+      await adminAction("resolveReport", { reportId });
+      setReports((current) =>
+        current.map((report) => report.id === reportId ? { ...report, status: "resolved" } : report),
+      );
+      setAdminError(null);
+    } catch (error) {
+      console.error("Resolve report failed:", error);
+      setAdminError(error instanceof Error ? error.message : "Could not resolve this report.");
+    }
   }
 
-  function deleteReport(reportId: string) {
-    setReports((current) =>
-      current.filter((report) => report.id !== reportId),
-    );
+  async function deleteReport(reportId: string) {
+    try {
+      await adminAction("deleteReport", { reportId });
+      setReports((current) => current.filter((report) => report.id !== reportId));
+      setAdminError(null);
+    } catch (error) {
+      console.error("Delete report failed:", error);
+      setAdminError(error instanceof Error ? error.message : "Could not delete this report.");
+    }
   }
 
-  function deletePost(postId: string) {
-    setPosts((current) =>
-      current.filter((post) => post.id !== postId),
-    );
+  async function deletePost(postId: string) {
+    if (!window.confirm("Delete this post from Vibe? This cannot be undone.")) return;
 
-    setSelectedPostId(null);
+    try {
+      await adminAction("deletePost", { postId });
+      setPosts((current) => current.filter((post) => post.id !== postId));
+      setSelectedPostId(null);
+      setAdminError(null);
+    } catch (error) {
+      console.error("Delete post failed:", error);
+      setAdminError(error instanceof Error ? error.message : "Could not delete this post.");
+    }
+  }
 
-    writeStored(
-      "vibe-posts",
-      posts.filter((post) => post.id !== postId),
-    );
+  async function deleteComment(commentId: string) {
+    if (!window.confirm("Delete this comment from Vibe? This cannot be undone.")) return;
+
+    try {
+      await adminAction("deleteComment", { commentId });
+      setAdminError(null);
+    } catch (error) {
+      console.error("Delete comment failed:", error);
+      setAdminError(error instanceof Error ? error.message : "Could not delete this comment.");
+    }
   }
 
   function updateEgg(
@@ -516,6 +570,11 @@ export default function AdminPage() {
           </header>
 
           <div className="mx-auto max-w-7xl p-4 md:p-6">
+            {adminError && (
+              <div className="mb-4 rounded-2xl border border-red-500/20 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+                {adminError}
+              </div>
+            )}
             {section === "Dashboard" && (
               <Dashboard
                 profile={profile}
@@ -547,6 +606,7 @@ export default function AdminPage() {
                 onResolve={resolveReport}
                 onDeleteReport={deleteReport}
                 onDeletePost={deletePost}
+                onDeleteComment={deleteComment}
                 selectedPostId={selectedPostId}
                 setSelectedPostId={setSelectedPostId}
               />
@@ -554,7 +614,7 @@ export default function AdminPage() {
 
             {section === "Verification" && (
               <VerificationSection
-                profile={profile}
+                users={firebaseUsers}
                 onToggleVerified={toggleVerified}
               />
             )}
@@ -659,12 +719,8 @@ function Dashboard({
 
           <div className="mt-5 space-y-3">
             <InfoRow
-              label="Current signed-in profile"
-              value={
-                profile
-                  ? `@${profile.username}`
-                  : "No profile saved"
-              }
+              label="Admin console"
+              value="Local admin"
             />
 
             <InfoRow
@@ -777,10 +833,6 @@ function UsersSection({
           />
         ) : (
           users.map((user) => {
-            const isCurrent =
-              profile?.username ===
-              user.username;
-
             return (
               <div
                 key={user.username}
@@ -825,8 +877,7 @@ function UsersSection({
                   )}
                 </div>
 
-                {isCurrent && (
-                  <button
+                <button
                     onClick={() =>
                       onToggleVerified(
                         user.username,
@@ -837,8 +888,7 @@ function UsersSection({
                     {user.verified
                       ? "Remove verification"
                       : "Verify"}
-                  </button>
-                )}
+                </button>
               </div>
             );
           })
@@ -856,6 +906,7 @@ function ReportsSection({
   onResolve,
   onDeleteReport,
   onDeletePost,
+  onDeleteComment,
   selectedPostId,
   setSelectedPostId,
 }: {
@@ -868,6 +919,7 @@ function ReportsSection({
   onResolve: (id: string) => void;
   onDeleteReport: (id: string) => void;
   onDeletePost: (id: string) => void;
+  onDeleteComment: (id: string) => void;
   selectedPostId: string | null;
   setSelectedPostId: (
     id: string | null,
@@ -999,6 +1051,15 @@ function ReportsSection({
                     </button>
                   )}
 
+                  {report.targetType === "comment" && report.targetId && (
+                    <button
+                      onClick={() => onDeleteComment(report.targetId!)}
+                      className="rounded-full bg-red-500/15 px-4 py-2 text-xs font-semibold text-red-300"
+                    >
+                      Delete comment
+                    </button>
+                  )}
+
                   <button
                     onClick={() =>
                       onDeleteReport(
@@ -1020,75 +1081,43 @@ function ReportsSection({
 }
 
 function VerificationSection({
-  profile,
+  users,
   onToggleVerified,
 }: {
-  profile: UserProfile | null;
+  users: UserProfile[];
   onToggleVerified: (username: string) => void;
 }) {
-  if (!profile) {
+  if (users.length === 0) {
     return (
       <EmptyAdmin
-        title="No profile found"
-        text="Create or load a Vibe profile first."
+        title="No users found"
+        text="Create a Vibe account first and it will appear here."
       />
     );
   }
 
   return (
-    <section className="rounded-3xl border border-white/10 bg-[#0f0f12] p-6">
-      <div className="flex items-center gap-4">
-        <AdminAvatar
-          letter={
-            profile.name?.[0] || "U"
-          }
-          imageUrl={
-            profile.avatarUrl
-          }
-          large
-        />
-
-        <div className="flex-1">
-          <div className="flex items-center gap-2 text-lg font-bold">
-            {profile.name}
-
-            {profile.verified && (
-              <span className="rounded-full bg-blue-500/15 px-2 py-1 text-[10px] font-bold text-blue-300">
-                VIBE VERIFIED
-              </span>
-            )}
+    <section className="space-y-3">
+      {users.map((user) => (
+        <div key={user.uid} className="flex flex-wrap items-center gap-4 rounded-3xl border border-white/10 bg-[#0f0f12] p-5">
+          <AdminAvatar letter={user.name?.[0] || "U"} imageUrl={user.avatarUrl} large />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 text-lg font-bold">
+              <span className="truncate">{user.name}</span>
+              {user.verified && (
+                <span className="rounded-full bg-blue-500/15 px-2 py-1 text-[10px] font-bold text-blue-300">
+                  ✓ VIBE VERIFIED
+                </span>
+              )}
+            </div>
+            <div className="text-sm text-neutral-500">@{user.username}</div>
+            <div className="mt-1 text-xs text-neutral-500">{user.school || "No school set"}</div>
           </div>
-
-          <div className="text-sm text-neutral-500">
-            @{profile.username}
-          </div>
-
-          <div className="mt-1 text-xs text-neutral-500">
-            {profile.school ||
-              "No school set"}
-          </div>
+          <button onClick={() => onToggleVerified(user.username)} className="rounded-full bg-white px-5 py-3 text-sm font-semibold text-black">
+            {user.verified ? "Remove Vibe Verification" : "Grant Vibe Verification"}
+          </button>
         </div>
-      </div>
-
-      <button
-        onClick={() =>
-          onToggleVerified(
-            profile.username,
-          )
-        }
-        className="mt-6 rounded-full bg-white px-5 py-3 text-sm font-semibold text-black"
-      >
-        {profile.verified
-          ? "Remove Vibe Verification"
-          : "Grant Vibe Verification"}
-      </button>
-
-      <p className="mt-4 text-xs leading-5 text-neutral-500">
-        This local development control changes
-        the current stored profile only. Production
-        verification should use authenticated
-        Firestore/admin operations.
-      </p>
+      ))}
     </section>
   );
 }
