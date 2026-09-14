@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://vibe-eibgliaz9-nova-labs7.vercel.app"),
+  metadataBase: new URL("https://vibe-social-platform.vercel.app"),
 
   title: {
     default: "Vibe — Your People, Your Voice, Your Vibe",
@@ -38,11 +38,15 @@ export const metadata: Metadata = {
     follow: true,
   },
 
+  verification: {
+    google: "Wl2Yuz8KDqzJs_sgGSKL6HwXB2VdNDd_qMx-5Y02zRM",
+  },
+
   openGraph: {
     title: "Vibe — Your People, Your Voice, Your Vibe",
     description:
       "Connect, share, message, discover communities, and express yourself on Vibe.",
-    url: "https://vibe-eibgliaz9-nova-labs7.vercel.app",
+    url: "https://vibe-social-platform.vercel.app",
     siteName: "Vibe",
     type: "website",
   },
@@ -63,13 +67,6 @@ export default function RootLayout({
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <head>
-        <meta
-          name="google-site-verification"
-          content="Wl2Yuz8KDqzJs_sgGSKL6HwXB2VdNDd_qMx-5Y02zRM"
-        />
-      </head>
-
       <body className="min-h-full flex flex-col">{children}</body>
     </html>
   );

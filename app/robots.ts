@@ -1,7 +1,7 @@
 import type { MetadataRoute } from "next";
 
 export default function robots(): MetadataRoute.Robots {
-  const baseUrl = "https://vibe-eibgliaz9-nova-labs7.vercel.app";
+  const baseUrl = "https://vibe-social-platform.vercel.app";
 
   return {
     rules: {
