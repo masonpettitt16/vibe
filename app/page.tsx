@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { deleteUser, onAuthStateChanged, signOut, type User } from "firebase/auth";
+import Script from "next/script";
 import {
   collection,
   deleteDoc,
@@ -29,6 +30,7 @@ import {
   toggleLike,
   toggleSave,
   uploadPostMedia,
+  uploadMessageMedia,
   uploadStoryMedia,
   saveProfileState,
   uploadProfileImage
@@ -37,6 +39,9 @@ import AppShell from "./components/AppShell";
 import AuthScreen from "./components/AuthScreen";
 import OnboardingScreen from "./components/OnboardingScreen";
 import CommunityPage from "./components/CommunityPage";
+
+// Replace this with the email address you use for Vibe admin requests.
+const VIBE_ADMIN_EMAIL = "YOUR_ADMIN_EMAIL@example.com";
 
 type Screen =
   | "home"
@@ -71,9 +76,13 @@ type UserProfile = {
   avatarUrl?: string | null;
   backgroundUrl?: string | null;
   verified?: boolean;
+  vibePlusActive?: boolean;
+  vibePlusSince?: { seconds?: number } | null;
   privateAccount?: boolean;
   onboardingComplete?: boolean;
   interests?: string[];
+  role?: "user" | "admin";
+  adminExpiresAt?: { seconds?: number } | null;
 };
 
 type PostWithMeta = {
@@ -160,6 +169,44 @@ function avatarStyle(url: string | null | undefined, fallback: string) {
   return url ? { backgroundImage: `url(${url})` } : { background: fallback };
 }
 
+function getAdminExpiryMs(value?: { seconds?: number } | null) {
+  return value?.seconds ? value.seconds * 1000 : null;
+}
+
+function extractMentionUserIds(text: string, profiles: Record<string, UserProfile>, currentUserId?: string) {
+  const usernames = new Set(
+    (text.match(/@[a-zA-Z0-9_]+/g) ?? []).map((mention) => mention.slice(1).toLowerCase()),
+  );
+  return Object.values(profiles)
+    .filter((candidate) => candidate.uid !== currentUserId && candidate.username)
+    .filter((candidate) => usernames.has(candidate.username!.replace(/^@/, "").toLowerCase()))
+    .map((candidate) => candidate.uid);
+}
+
+function playNotificationSound() {
+  if (typeof window === "undefined") return;
+  try {
+    const AudioContextClass = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioContextClass) return;
+    const context = new AudioContextClass();
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.type = "sine";
+    oscillator.frequency.setValueAtTime(880, context.currentTime);
+    oscillator.frequency.exponentialRampToValueAtTime(1320, context.currentTime + 0.08);
+    gain.gain.setValueAtTime(0.0001, context.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.08, context.currentTime + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 0.16);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.start();
+    oscillator.stop(context.currentTime + 0.17);
+    oscillator.addEventListener("ended", () => void context.close());
+  } catch {
+    // Browser autoplay/audio restrictions can block the sound; notifications still work.
+  }
+}
+
 function VerifiedBadge() {
   return (
     <span
@@ -172,6 +219,78 @@ function VerifiedBadge() {
   );
 }
 
+function VibePlusBadge() {
+  return (
+    <span
+      title="Vibe+ member"
+      aria-label="Vibe+ member"
+      className="inline-flex h-5 items-center gap-1 rounded-full bg-gradient-to-r from-[#7c5cff] to-[#b46cff] px-2 text-[10px] font-black tracking-wide text-white shadow-sm"
+    >
+      VIBE+
+    </span>
+  );
+}
+
+function renderMentionText(text: string, ownMessage = false) {
+  const parts = text.split(/(@[a-zA-Z0-9_]+)/g);
+  return parts.map((part, index) =>
+    /^@[a-zA-Z0-9_]+$/.test(part) ? (
+      <span key={`${part}-${index}`} className={ownMessage ? "font-semibold text-[#c8e3ff]" : "font-semibold text-[#60a5fa]"}>
+        {part}
+      </span>
+    ) : (
+      <span key={`${part}-${index}`}>{part}</span>
+    ),
+  );
+}
+
+function getPayPalConfig() {
+  return {
+    clientId: process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID ?? "",
+    planId: process.env.NEXT_PUBLIC_PAYPAL_VIBE_PLUS_PLAN_ID ?? "",
+  };
+}
+
+function PayPalVibePlusButton({ onReady }: { onReady?: () => void }) {
+  const buttonRef = useRef<HTMLDivElement | null>(null);
+  const renderedRef = useRef(false);
+  const { clientId, planId } = getPayPalConfig();
+
+  useEffect(() => {
+    if (!clientId || !planId || !buttonRef.current || renderedRef.current) return;
+    const paypal = (window as typeof window & { paypal?: { Buttons?: (options: Record<string, unknown>) => { render: (element: HTMLElement) => Promise<void> } } }).paypal;
+    if (!paypal?.Buttons) return;
+
+    renderedRef.current = true;
+    void paypal.Buttons({
+      style: { layout: "vertical", shape: "pill", label: "subscribe", height: 42 },
+      createSubscription: (_data: unknown, actions: { subscription?: { create?: (options: { plan_id: string }) => Promise<string> } }) => {
+        if (!actions.subscription?.create) throw new Error("PayPal subscriptions are unavailable.");
+        return actions.subscription.create({ plan_id: planId });
+      },
+      onApprove: () => {
+        onReady?.();
+      },
+      onError: (error: unknown) => {
+        console.error("PayPal Vibe+ error", error);
+      },
+    }).render(buttonRef.current).catch((error: unknown) => {
+      renderedRef.current = false;
+      console.error("PayPal button render failed", error);
+    });
+  }, [clientId, planId, onReady]);
+
+  if (!clientId || !planId) {
+    return (
+      <div className="rounded-2xl border border-white/10 bg-white/5 p-3 text-xs leading-5 text-[#aeb8c8]">
+        PayPal is ready to connect. Add <code className="text-[#c9beff]">NEXT_PUBLIC_PAYPAL_CLIENT_ID</code> and <code className="text-[#c9beff]">NEXT_PUBLIC_PAYPAL_VIBE_PLUS_PLAN_ID</code> to your environment, then restart Next.js.
+      </div>
+    );
+  }
+
+  return <div ref={buttonRef} className="min-h-[44px]" />;
+}
+
 function getSchoolName(school: UserProfile["school"]) {
   if (typeof school === "string") return school;
   if (school && typeof school === "object" && typeof school.name === "string") return school.name;
@@ -182,6 +301,8 @@ export default function VibeApp() {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [screen, setScreen] = useState<Screen>("home");
+  const notificationIdsRef = useRef<Set<string> | null>(null);
+  const [notificationSoundEnabled, setNotificationSoundEnabled] = useState(true);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [profiles, setProfiles] = useState<Record<string, UserProfile>>({});
   const [posts, setPosts] = useState<PostWithMeta[]>([]);
@@ -207,8 +328,13 @@ export default function VibeApp() {
   const [storyUploading, setStoryUploading] = useState(false);
   const [conversations, setConversations] = useState<ConversationDoc[]>([]);
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<Array<{ id: string; text: string; senderId: string; createdAt?: { seconds?: number } | null; replyTo?: { messageId: string; text: string; senderId: string } | null; reactions?: Record<string, string>; readBy?: string[] }>>([]);
+  const messageListRef = useRef<HTMLDivElement | null>(null);
+  const [nicknames, setNicknames] = useState<Record<string, string>>({});
+  const [messages, setMessages] = useState<Array<{ id: string; text: string; senderId: string; type?: "text" | "image" | "video"; mediaUrl?: string | null; mediaType?: "image" | "video" | null; createdAt?: { seconds?: number } | null; replyTo?: { messageId: string; text: string; senderId: string } | null; reactions?: Record<string, string>; readBy?: string[] }>>([]);
   const [messageDraft, setMessageDraft] = useState("");
+  const [messageFile, setMessageFile] = useState<File | null>(null);
+  const [messagePreviewUrl, setMessagePreviewUrl] = useState<string | null>(null);
+  const [sendingMessage, setSendingMessage] = useState(false);
   const [typingUsers, setTypingUsers] = useState<string[]>([]);
   const [replyingTo, setReplyingTo] = useState<{ id: string; text: string; senderId: string } | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
@@ -224,6 +350,7 @@ export default function VibeApp() {
   const [commentsByPost, setCommentsByPost] = useState<Record<string, CommentDoc[]>>({});
   const [commentReplyTarget, setCommentReplyTarget] = useState<{ postId: string; commentId: string; authorUsername: string } | null>(null);
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
+  const [mentionTarget, setMentionTarget] = useState<{ kind: "message" | "story" | "create" | "comment"; id?: string; start: number; query: string } | null>(null);
   const [commentOpen, setCommentOpen] = useState<Record<string, boolean>>({});
   const [followStatus, setFollowStatus] = useState<Record<string, boolean>>({});
   const [followLoading, setFollowLoading] = useState<Record<string, boolean>>({});
@@ -250,6 +377,103 @@ const [editInterests, setEditInterests] = useState("");
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [deleteAccountError, setDeleteAccountError] = useState("");
   const [profileSaveError, setProfileSaveError] = useState<string | null>(null);
+  const [vibePlusOpen, setVibePlusOpen] = useState(false);
+  const [vibePlusEmailAdmin, setVibePlusEmailAdmin] = useState<"yes" | "no">("yes");
+  const [vibePlusRequestSent, setVibePlusRequestSent] = useState(false);
+
+  function updateMentionMenu(value: string, cursor: number | null, kind: "message" | "story" | "create" | "comment", id?: string) {
+    if (cursor == null) {
+      setMentionTarget(null);
+      return;
+    }
+    const beforeCursor = value.slice(0, cursor);
+    const match = /(?:^|[\s(])@([a-zA-Z0-9_]*)$/.exec(beforeCursor);
+    if (!match) {
+      setMentionTarget(null);
+      return;
+    }
+    const matched = match[1] ?? "";
+    const start = (match.index ?? 0) + (beforeCursor[match.index ?? 0] === "@" ? 0 : 1);
+    setMentionTarget({ kind, id, start, query: matched });
+  }
+
+  function closeMentionMenu() {
+    setMentionTarget(null);
+  }
+
+  function getMentionCandidates() {
+    const queryText = mentionTarget?.query.toLowerCase() ?? "";
+    return Object.values(profiles)
+      .filter((candidate) => candidate.username)
+      .filter((candidate) => !queryText || candidate.username!.replace(/^@/, "").toLowerCase().startsWith(queryText.replace(/^@/, "")))
+      .sort((a, b) => (a.username ?? "").localeCompare(b.username ?? ""))
+      .slice(0, 12);
+  }
+
+  function insertMention(candidate: UserProfile) {
+    if (!mentionTarget || !candidate.username) return;
+    const username = candidate.username.replace(/^@/, "");
+    const replacement = `@${username} `;
+    const target = mentionTarget;
+    const replaceEnd = target.start + 1 + target.query.length;
+
+    if (target.kind === "message") {
+      const next = messageDraft.slice(0, target.start) + replacement + messageDraft.slice(replaceEnd);
+      setMessageDraft(next);
+    } else if (target.kind === "story") {
+      const next = storyReplyDraft.slice(0, target.start) + replacement + storyReplyDraft.slice(replaceEnd);
+      setStoryReplyDraft(next);
+    } else if (target.kind === "create") {
+      const next = createDraft.slice(0, target.start) + replacement + createDraft.slice(replaceEnd);
+      setCreateDraft(next);
+    } else if (target.id) {
+      const current = commentDrafts[target.id] ?? "";
+      const next = current.slice(0, target.start) + replacement + current.slice(replaceEnd);
+      setCommentDrafts((currentDrafts) => ({ ...currentDrafts, [target.id!]: next }));
+    }
+
+    setMentionTarget(null);
+  }
+
+  function renderMentionMenu(kind: "message" | "story" | "create" | "comment", id?: string) {
+    if (!mentionTarget || mentionTarget.kind !== kind || mentionTarget.id !== id) return null;
+    const candidates = getMentionCandidates();
+    return (
+      <div className="absolute left-0 bottom-[calc(100%+10px)] z-[9999] w-[min(360px,calc(100vw-32px))] overflow-hidden rounded-2xl border border-white/10 bg-[#11161e] shadow-2xl">
+        <div className="flex items-center justify-between border-b border-white/10 px-3 py-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-[#8993a6]">Mention someone</span>
+          <span className="text-[11px] text-[#697386]">@{mentionTarget.query || "user"}</span>
+        </div>
+        <div className="max-h-64 overflow-y-auto p-1.5">
+          {candidates.length ? candidates.map((candidate) => (
+            <button
+              key={candidate.uid}
+              type="button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => insertMention(candidate)}
+              className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition hover:bg-white/10"
+            >
+              {candidate.avatarUrl ? (
+                <img src={candidate.avatarUrl} alt="" className="h-9 w-9 shrink-0 rounded-full object-cover" />
+              ) : (
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#262d3a] text-xs font-bold text-white">
+                  {(candidate.displayName || candidate.username || "U").slice(0, 1).toUpperCase()}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-semibold text-white">{candidate.displayName || candidate.username || "User"}{candidate.vibePlusActive && <VibePlusBadge />}</div>
+                <div className="truncate text-xs text-[#8993a6]">@{(candidate.username || "user").replace(/^@/, "")}</div>
+              </div>
+              {candidate.verified && <span className="text-xs text-[#9f8cff]">✓</span>}
+            </button>
+          )) : (
+            <div className="px-3 py-5 text-center text-sm text-[#8993a6]">No users match @{mentionTarget.query}</div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
@@ -293,9 +517,10 @@ const [editInterests, setEditInterests] = useState("");
       const nextMap: Record<string, UserProfile> = {};
 
       snapshot.docs.forEach((userDoc) => {
+        const data = userDoc.data() as Record<string, unknown>;
         nextMap[userDoc.id] = {
-          uid: userDoc.id,
-          ...(userDoc.data() as Record<string, unknown>),
+          uid: typeof data.uid === "string" ? data.uid : userDoc.id,
+          ...data,
         } as UserProfile;
       });
 
@@ -510,11 +735,23 @@ const [editInterests, setEditInterests] = useState("");
   }, [user, selectedProfileId]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      notificationIdsRef.current = null;
+      return;
+    }
 
-    const unsubscribe = subscribeToNotifications(user.uid, (items) => setNotifications(items));
+    const unsubscribe = subscribeToNotifications(user.uid, (items) => {
+      const previousIds = notificationIdsRef.current;
+      const nextIds = new Set(items.map((item) => item.id));
+      if (previousIds) {
+        const hasNewUnread = items.some((item) => !previousIds.has(item.id) && !item.read);
+        if (hasNewUnread && notificationSoundEnabled) playNotificationSound();
+      }
+      notificationIdsRef.current = nextIds;
+      setNotifications(items);
+    });
     return () => unsubscribe();
-  }, [user]);
+  }, [user, notificationSoundEnabled]);
 
   useEffect(() => {
     if (!user) {
@@ -618,8 +855,11 @@ const [editInterests, setEditInterests] = useState("");
 
         setConversations(nextConversations);
 
-        if (!selectedConversationId && nextConversations[0]) {
-          setSelectedConversationId(nextConversations[0].id);
+        if (!selectedConversationId && nextConversations.length) {
+          const latestConversation = [...nextConversations].sort(
+            (a, b) => (b.updatedAt?.seconds ?? 0) - (a.updatedAt?.seconds ?? 0),
+          )[0];
+          setSelectedConversationId(latestConversation.id);
         }
       },
     );
@@ -655,6 +895,13 @@ const [editInterests, setEditInterests] = useState("");
   }, [selectedConversationId, user?.uid]);
 
   useEffect(() => {
+    if (!selectedConversationId) return;
+    requestAnimationFrame(() => {
+      if (messageListRef.current) messageListRef.current.scrollTop = messageListRef.current.scrollHeight;
+    });
+  }, [selectedConversationId, messages.length]);
+
+  useEffect(() => {
     if (!selectedConversationId || !user || messages.length === 0) return;
     void markMessagesRead();
   }, [selectedConversationId, messages, user]);
@@ -678,6 +925,35 @@ const [editInterests, setEditInterests] = useState("");
 
   const activeProfile = profile ?? null;
   const onboardingComplete = Boolean(activeProfile?.onboardingComplete);
+
+  useEffect(() => {
+    if (!user) { setNicknames({}); return; }
+    try {
+      const raw = window.localStorage.getItem(`vibe:nicknames:${user.uid}`);
+      setNicknames(raw ? JSON.parse(raw) : {});
+    } catch { setNicknames({}); }
+  }, [user]);
+
+  function getNickname(userId: string, fallback: string) {
+    return nicknames[userId]?.trim() || fallback;
+  }
+
+  function setUserNickname(userId: string, fallback: string) {
+    if (!user) return;
+    const current = nicknames[userId] ?? "";
+    const next = window.prompt(`Nickname for ${fallback}`, current);
+    if (next === null) return;
+    const cleaned = next.trim().slice(0, 40);
+    const updated = { ...nicknames };
+    if (cleaned) updated[userId] = cleaned; else delete updated[userId];
+    setNicknames(updated);
+    window.localStorage.setItem(`vibe:nicknames:${user.uid}`, JSON.stringify(updated));
+  }
+
+
+  useEffect(() => {
+    setMentionTarget(null);
+  }, [screen, selectedConversationId, selectedStoryId]);
 
   const visiblePosts = useMemo(() => {
     const queryValue = search.trim().toLowerCase();
@@ -846,6 +1122,7 @@ const [editInterests, setEditInterests] = useState("");
     if (!user || !storyReplyDraft.trim()) return;
 
     const text = storyReplyDraft.trim();
+    setStoryReplyDraft("");
 
     try {
       await setDoc(doc(collection(db, "storyComments")), {
@@ -856,12 +1133,22 @@ const [editInterests, setEditInterests] = useState("");
       });
 
       if (story.authorId !== user.uid) {
-        await createNotification(story.authorId, "storyComment", user.uid, story.id);
+        try {
+          await createNotification(story.authorId, "storyComment", user.uid, story.id);
+        } catch (error) {
+          console.error("Story comment notification failed:", error);
+        }
       }
 
-      setStoryReplyDraft("");
+      const mentionedUserIds = extractMentionUserIds(text, profiles, user.uid);
+      await Promise.all(
+        mentionedUserIds.map((mentionedUserId) =>
+          createNotification(mentionedUserId, "mention", user.uid, story.id),
+        ),
+      );
     } catch (error) {
       console.error("Story comment failed:", error);
+      setStoryReplyDraft(text);
       window.alert("Could not add that comment right now.");
     }
   }
@@ -904,13 +1191,23 @@ const [editInterests, setEditInterests] = useState("");
         mediaType = upload.mediaType;
       }
 
+      const caption = createDraft.trim();
       await createPost({
         authorId: user.uid,
-        caption: createDraft.trim(),
+        caption,
         imageUrl,
         videoUrl,
         mediaType,
       });
+
+      const mentionedUserIds = extractMentionUserIds(caption, profiles, user.uid);
+      if (mentionedUserIds.length > 0) {
+        // Posts do not have a known document id until createPost resolves in the current helper,
+        // so mention notifications use a lightweight target-less notification for now.
+        await Promise.all(
+          mentionedUserIds.map((mentionedUserId) => createNotification(mentionedUserId, "mention", user.uid)),
+        );
+      }
 
       setCreateDraft("");
       setCreateFile(null);
@@ -1000,35 +1297,47 @@ const [editInterests, setEditInterests] = useState("");
     const parentCommentId =
       commentReplyTarget?.postId === postId ? commentReplyTarget.commentId : null;
 
-    await createComment({
-      postId,
-      authorId: user.uid,
-      authorUsername: activeProfile.username ?? user.email?.split("@")[0] ?? "user",
-      text: value,
-      parentCommentId,
-    });
-
-    const post = posts.find((item) => item.id === postId);
-    const parentComment = parentCommentId
-      ? (commentsByPost[postId] ?? []).find((comment) => comment.id === parentCommentId)
-      : null;
-    const notifyUserId = parentComment?.authorId ?? post?.authorId;
-
-    if (notifyUserId && notifyUserId !== user.uid) {
-      try {
-        await createNotification(
-          notifyUserId,
-          parentComment ? "reply" : "comment",
-          user.uid,
-          postId,
-        );
-      } catch (error) {
-        console.error("Comment notification failed:", error);
-      }
-    }
-
     setCommentDrafts((current) => ({ ...current, [postId]: "" }));
     setCommentReplyTarget(null);
+
+    try {
+      await createComment({
+        postId,
+        authorId: user.uid,
+        authorUsername: activeProfile.username ?? user.email?.split("@")[0] ?? "user",
+        text: value,
+        parentCommentId,
+      });
+
+      const post = posts.find((item) => item.id === postId);
+      const parentComment = parentCommentId
+        ? (commentsByPost[postId] ?? []).find((comment) => comment.id === parentCommentId)
+        : null;
+      const notifyUserId = parentComment?.authorId ?? post?.authorId;
+
+      if (notifyUserId && notifyUserId !== user.uid) {
+        try {
+          await createNotification(
+            notifyUserId,
+            parentComment ? "reply" : "comment",
+            user.uid,
+            postId,
+          );
+        } catch (error) {
+          console.error("Comment notification failed:", error);
+        }
+      }
+
+      const mentionedUserIds = extractMentionUserIds(value, profiles, user.uid);
+      await Promise.all(
+        mentionedUserIds.map((mentionedUserId) =>
+          createNotification(mentionedUserId, "mention", user.uid, postId),
+        ),
+      );
+    } catch (error) {
+      console.error("Comment failed:", error);
+      setCommentDrafts((current) => ({ ...current, [postId]: value }));
+    }
   }
 
   async function handleDeleteComment(comment: CommentDoc) {
@@ -1138,7 +1447,7 @@ const [editInterests, setEditInterests] = useState("");
       return;
     }
 
-    if (type === "message" && targetId) {
+    if ((type === "message" || type === "mentionMessage") && targetId) {
       setSelectedConversationId(targetId);
       setScreen("messages");
       return;
@@ -1150,7 +1459,7 @@ const [editInterests, setEditInterests] = useState("");
       return;
     }
 
-    if ((type === "like" || type === "comment" || type === "reply") && targetId) {
+    if ((type === "like" || type === "comment" || type === "reply" || type === "mention") && targetId) {
       setScreen("home");
       setCommentOpen((current) => ({
         ...current,
@@ -1225,10 +1534,21 @@ const [editInterests, setEditInterests] = useState("");
   }
 }
   async function handleSendMessage() {
-    if (!selectedConversationId || !user || !messageDraft.trim()) return;
+    if (
+      !selectedConversationId ||
+      !user ||
+      (!messageDraft.trim() && !messageFile) ||
+      sendingMessage
+    ) return;
 
     const text = messageDraft.trim();
+    const file = messageFile;
+    const previewToClear = messagePreviewUrl;
     setMessageError(null);
+    setMessageDraft("");
+    setMessageFile(null);
+    setMessagePreviewUrl(null);
+    setSendingMessage(true);
 
     try {
       if (editingMessageId) {
@@ -1238,27 +1558,47 @@ const [editInterests, setEditInterests] = useState("");
         );
         setEditingMessageId(null);
       } else {
+        let mediaUrl: string | undefined;
+        let mediaType: "image" | "video" | undefined;
+
+        if (file) {
+          const upload = await uploadMessageMedia(user.uid, selectedConversationId, file);
+          mediaUrl = upload.url;
+          mediaType = upload.mediaType;
+        }
+
         await sendMessage(
           selectedConversationId,
           user.uid,
           text,
-          undefined,
-          undefined,
+          mediaUrl,
+          mediaType,
           replyingTo
             ? { messageId: replyingTo.id, text: replyingTo.text, senderId: replyingTo.senderId }
             : undefined,
         );
         setReplyingTo(null);
+
+        const mentionedUserIds = extractMentionUserIds(text, profiles, user.uid);
+        await Promise.all(
+          mentionedUserIds.map((mentionedUserId) =>
+            createNotification(mentionedUserId, "mentionMessage", user.uid, selectedConversationId),
+          ),
+        );
       }
-      setMessageDraft("");
       await setTyping(false);
     } catch (error) {
       console.error("Message failed:", error);
+      setMessageDraft(text);
+      setMessageFile(file);
+      setMessagePreviewUrl(previewToClear);
       setMessageError(
         error instanceof Error
           ? error.message
           : "Could not send the message.",
       );
+    } finally {
+      setSendingMessage(false);
     }
   }
 
@@ -1396,6 +1736,9 @@ const [editInterests, setEditInterests] = useState("");
     }
   }
 
+  const adminExpiryMs = getAdminExpiryMs(activeProfile?.adminExpiresAt);
+  const adminActive = activeProfile?.role === "admin" && (!adminExpiryMs || adminExpiryMs > Date.now());
+
   const myPosts = posts.filter((post) => post.authorId === user?.uid);
 
   if (authLoading) {
@@ -1428,6 +1771,7 @@ const [editInterests, setEditInterests] = useState("");
       />
     );
   }
+
 
   const renderHome = () => (
     <div className="mx-auto max-w-2xl space-y-5 pb-24">
@@ -1511,7 +1855,7 @@ const [editInterests, setEditInterests] = useState("");
             <div className="flex items-center gap-3 p-4">
               <div className="h-9 w-9 rounded-full bg-cover bg-center" style={avatarStyle(profiles[selectedStory.authorId]?.avatarUrl ?? null, "linear-gradient(135deg,#d1d5db,#7c5cff)")} />
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 text-sm font-semibold text-white">{profiles[selectedStory.authorId]?.displayName || profiles[selectedStory.authorId]?.username || "Student"}{profiles[selectedStory.authorId]?.verified && <VerifiedBadge />}</div>
+                <div className="flex items-center gap-1.5 text-sm font-semibold text-white">{profiles[selectedStory.authorId]?.displayName || profiles[selectedStory.authorId]?.username || "Student"}{profiles[selectedStory.authorId]?.verified && <VerifiedBadge />}{profiles[selectedStory.authorId]?.vibePlusActive && <VibePlusBadge />}</div>
                 <div className="text-[11px] text-[#8f98aa]">@{profiles[selectedStory.authorId]?.username || "student"} · {dayLabel(selectedStory.createdAt)}</div>
               </div>
               {selectedStory.authorId === user.uid && <button type="button" onClick={() => void handleDeleteStory(selectedStory)} className="rounded-full bg-red-500/10 px-3 py-1.5 text-xs font-semibold text-red-300">Delete</button>}
@@ -1534,25 +1878,35 @@ const [editInterests, setEditInterests] = useState("");
                     <span className="font-semibold">
                       @{profiles[comment.authorId]?.username || "student"}
                     </span>{" "}
-                    {comment.text}
+                    {renderMentionText(comment.text)}
                   </div>
                 ))}
               </div>
 
-              <div className="flex gap-2">
+              <div className="relative flex gap-2">
+                {renderMentionMenu("story")}
                 <input
                   value={storyReplyDraft}
-                  onChange={(event) => setStoryReplyDraft(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") void handleStoryComment(selectedStory);
+                  onChange={(event) => {
+                    setStoryReplyDraft(event.target.value);
+                    updateMentionMenu(event.target.value, event.currentTarget.selectionStart, "story");
                   }}
-                  placeholder="Comment on this story..."
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      closeMentionMenu();
+                      void handleStoryComment(selectedStory);
+                    }
+                  }}
+                  onClick={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "story")}
+                  onKeyUp={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "story")}
+                  placeholder="Comment on this story... Use @ to mention someone"
                   maxLength={280}
                   className="min-w-0 flex-1 rounded-full border border-white/10 bg-[#171b23] px-4 py-2.5 text-sm text-white placeholder:text-[#8d95a8] outline-none"
                 />
                 <button
                   type="button"
-                  onClick={() => void handleStoryComment(selectedStory)}
+                  onClick={() => { closeMentionMenu(); void handleStoryComment(selectedStory); }}
                   className="rounded-full bg-[#7c5cff] px-4 py-2.5 text-sm font-semibold text-white"
                 >
                   Send
@@ -1601,7 +1955,7 @@ const [editInterests, setEditInterests] = useState("");
                     }}
                     className="text-left"
                   >
-                    <div className="flex items-center gap-1.5 text-sm font-semibold text-white">{author.displayName || "Vibe user"}{author.verified && <VerifiedBadge />}</div>
+                    <div className="flex items-center gap-1.5 text-sm font-semibold text-white">{author.displayName || "Vibe user"}{author.verified && <VerifiedBadge />}{author.vibePlusActive && <VibePlusBadge />}</div>
                     <div className="text-[11px] text-[#9aa4b4]">@{author.username || post.authorUsername || "user"}</div>
                   </button>
                 </div>
@@ -1680,7 +2034,7 @@ const [editInterests, setEditInterests] = useState("");
                       <div key={comment.id}>
                         <div className="rounded-2xl bg-[#0f141b] px-3 py-2">
                           <div className="text-xs font-semibold text-[#c9d1e2]">@{comment.authorUsername || "user"}</div>
-                          <div className="mt-1 text-sm text-[#edf3ff]">{comment.text}</div>
+                          <div className="mt-1 text-sm text-[#edf3ff]">{renderMentionText(comment.text)}</div>
                           <button type="button" onClick={() => setCommentReplyTarget({ postId: post.id, commentId: comment.id, authorUsername: comment.authorUsername || "user" })} className="mt-2 text-[11px] font-semibold text-[#9aa4b4] hover:text-white">Reply</button>
                           {comment.authorId === user.uid && (
                             <button type="button" onClick={() => void handleDeleteComment(comment)} className="ml-3 mt-2 text-[11px] font-semibold text-[#8993a6] hover:text-red-300">Delete</button>
@@ -1692,7 +2046,7 @@ const [editInterests, setEditInterests] = useState("");
                         {postComments.filter((reply) => reply.parentCommentId === comment.id).map((reply) => (
                           <div key={reply.id} className="ml-6 mt-2 rounded-2xl bg-[#0b1016] px-3 py-2">
                             <div className="text-xs font-semibold text-[#c9d1e2]">@{reply.authorUsername || "user"}</div>
-                            <div className="mt-1 text-sm text-[#edf3ff]">{reply.text}</div>
+                            <div className="mt-1 text-sm text-[#edf3ff]">{renderMentionText(reply.text)}</div>
                             {reply.authorId === user.uid && (
                               <button type="button" onClick={() => void handleDeleteComment(reply)} className="mt-2 text-[11px] font-semibold text-[#8993a6] hover:text-red-300">Delete</button>
                             )}
@@ -1704,9 +2058,27 @@ const [editInterests, setEditInterests] = useState("");
                       </div>
                     ))}</div>}
                     {commentReplyTarget?.postId === post.id && <div className="mb-2 flex items-center justify-between rounded-xl bg-white/5 px-3 py-2 text-xs text-[#aeb8c8]"><span>↩ Replying to @{commentReplyTarget.authorUsername}</span><button type="button" onClick={() => setCommentReplyTarget(null)} className="text-[#8993a6] hover:text-white">Cancel</button></div>}
-                    <div className="flex gap-2">
-                      <input value={commentDrafts[post.id] ?? ""} onChange={(event) => setCommentDrafts((current) => ({ ...current, [post.id]: event.target.value }))} placeholder={commentReplyTarget?.postId === post.id ? "Write a reply..." : "Write a comment..."} className="flex-1 rounded-full border border-white/10 bg-[#0f141b] px-3 py-2 text-sm text-white placeholder:text-[#8d95a8] outline-none" />
-                      <button onClick={() => void handleComment(post.id)} className="rounded-full bg-[#7c5cff] px-3 py-2 text-sm font-semibold text-white">{commentReplyTarget?.postId === post.id ? "Reply" : "Send"}</button>
+                    <div className="relative flex gap-2">
+                      {renderMentionMenu("comment", post.id)}
+                      <input
+                        value={commentDrafts[post.id] ?? ""}
+                        onChange={(event) => {
+                          setCommentDrafts((current) => ({ ...current, [post.id]: event.target.value }));
+                          updateMentionMenu(event.target.value, event.currentTarget.selectionStart, "comment", post.id);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" && !event.shiftKey) {
+                            event.preventDefault();
+                            closeMentionMenu();
+                            void handleComment(post.id);
+                          }
+                        }}
+                        onClick={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "comment", post.id)}
+                        onKeyUp={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "comment", post.id)}
+                        placeholder={commentReplyTarget?.postId === post.id ? "Write a reply... Use @ to mention someone" : "Write a comment... Use @ to mention someone"}
+                        className="flex-1 rounded-full border border-white/10 bg-[#0f141b] px-3 py-2 text-sm text-white placeholder:text-[#8d95a8] outline-none"
+                      />
+                      <button onClick={() => { closeMentionMenu(); void handleComment(post.id); }} className="rounded-full bg-[#7c5cff] px-3 py-2 text-sm font-semibold text-white">{commentReplyTarget?.postId === post.id ? "Reply" : "Send"}</button>
                     </div>
                   </div>
                 )}
@@ -1985,7 +2357,7 @@ const [editInterests, setEditInterests] = useState("");
                 >
                   <div className="h-10 w-10 rounded-full bg-cover bg-center ring-2 ring-white/10" style={avatarStyle(otherProfile.avatarUrl ?? null, "linear-gradient(135deg,#d1d5db,#7c5cff)")} />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-semibold text-white">{otherProfile.displayName || otherProfile.username || "Student"}</div>
+                    <div className="truncate text-sm font-semibold text-white">{getNickname(otherId, otherProfile.displayName || otherProfile.username || "Student")}</div>
                     <div className="truncate text-[11px] text-[#93a0b3]">{conversation.lastMessage || "No messages yet"}</div>
                   </div>
                   {(unreadMessageCounts[conversation.id] ?? 0) > 0 && (
@@ -2006,11 +2378,25 @@ const [editInterests, setEditInterests] = useState("");
                 {(() => {
                   const otherId = selectedConversation.participantIds.find((id) => id !== user.uid) ?? user.uid;
                   const other = profiles[otherId] ?? { displayName: "Student", username: "student" };
-                  return other.displayName || other.username || "Student";
+                  return getNickname(otherId, other.displayName || other.username || "Student");
                 })()}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const otherId = selectedConversation.participantIds.find((id) => id !== user.uid) ?? user.uid;
+                    const other = profiles[otherId] ?? { displayName: "Student", username: "student" };
+                    setUserNickname(otherId, other.displayName || other.username || "Student");
+                  }}
+                  className="mt-1 rounded-full px-2 py-1 text-[11px] font-medium text-[#8993a6] hover:bg-white/5 hover:text-white"
+                >
+                  {(() => {
+                    const otherId = selectedConversation.participantIds.find((id) => id !== user.uid) ?? user.uid;
+                    return nicknames[otherId] ? "Edit nickname" : "Set nickname";
+                  })()}
+                </button>
               </div>
 
-              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pr-2 [scrollbar-width:thin]">
+              <div ref={messageListRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pr-2 [scrollbar-width:thin]">
                 {messages.length === 0 ? (
                   <div className="py-10 text-center text-sm text-[#9aa4b4]">Start the conversation.</div>
                 ) : (
@@ -2027,11 +2413,17 @@ const [editInterests, setEditInterests] = useState("");
                           <div className="relative">
                             {message.replyTo && (
                               <div className="mb-1 max-w-[280px] rounded-xl border border-white/10 bg-black/15 px-3 py-1.5 text-[11px] text-[#b8c1d2]">
-                                ↩ Replying to: <span className="text-[#e6ebf5]">{message.replyTo.text}</span>
+                                ↩ Replying to: <span className="text-[#e6ebf5]">{renderMentionText(message.replyTo.text)}</span>
                               </div>
                             )}
-                            <div className={`rounded-2xl px-3 py-2 text-sm ${message.senderId === user.uid ? "bg-[#7c5cff] text-white" : "bg-white/5 text-[#edf3ff]"}`}>
-                              {message.text}
+                            <div className={`overflow-hidden rounded-2xl px-3 py-2 text-sm ${message.senderId === user.uid ? "bg-[#7c5cff] text-white" : "bg-white/5 text-[#edf3ff]"}`}>
+                              {message.mediaUrl && message.mediaType === "video" && (
+                                <video src={message.mediaUrl} controls playsInline className="mb-2 max-h-80 max-w-full rounded-xl bg-black" />
+                              )}
+                              {message.mediaUrl && message.mediaType === "image" && (
+                                <img src={message.mediaUrl} alt="Message attachment" className="mb-2 max-h-80 max-w-full rounded-xl object-contain" />
+                              )}
+                              {message.text && <div className="whitespace-pre-wrap">{renderMentionText(message.text, message.senderId === user.uid)}</div>}
                               {message.senderId === user.uid && editingMessageId === message.id && (
                                 <span className="ml-2 text-[10px] opacity-60">editing</span>
                               )}
@@ -2078,23 +2470,62 @@ const [editInterests, setEditInterests] = useState("");
                   <button type="button" onClick={() => { setReplyingTo(null); setEditingMessageId(null); setMessageDraft(""); }} className="rounded-full px-2 py-1 text-[#8993a6] hover:bg-white/5 hover:text-white">Cancel</button>
                 </div>
               )}
-              <div className="mt-4 flex gap-2">
+              {messagePreviewUrl && (
+                <div className="mb-2 flex items-center gap-2 rounded-2xl border border-white/10 bg-[#171b23] p-2">
+                  {messageFile?.type.startsWith("video/") ? (
+                    <video src={messagePreviewUrl} controls className="h-20 w-20 rounded-xl object-cover" />
+                  ) : (
+                    <img src={messagePreviewUrl} alt="Message preview" className="h-20 w-20 rounded-xl object-cover" />
+                  )}
+                  <div className="min-w-0 flex-1 text-xs text-[#aeb8c8]">
+                    <div className="truncate font-semibold text-white">{messageFile?.name}</div>
+                    <div>Ready to send</div>
+                  </div>
+                  <button type="button" onClick={() => { setMessageFile(null); setMessagePreviewUrl(null); }} className="rounded-full px-2 py-1 text-[#8993a6] hover:bg-white/5 hover:text-white">✕</button>
+                </div>
+              )}
+              <div className="relative mt-4 flex gap-2">
+                {renderMentionMenu("message")}
+                <label className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-[#171b23] text-lg text-white hover:bg-white/10" title="Photo, video or GIF">
+                  ＋
+                  <input
+                    type="file"
+                    accept="image/*,image/gif,video/*"
+                    className="hidden"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0] ?? null;
+                      setMessageFile(file);
+                      setMessagePreviewUrl(file ? URL.createObjectURL(file) : null);
+                      event.currentTarget.value = "";
+                    }}
+                  />
+                </label>
                 <input
                   value={messageDraft}
                   onChange={(event) => {
                     const value = event.target.value;
                     setMessageDraft(value);
+                    updateMentionMenu(value, event.currentTarget.selectionStart, "message");
                     void setTyping(Boolean(value.trim()));
                   }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      closeMentionMenu();
+                      void handleSendMessage();
+                    }
+                  }}
+                  onClick={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "message")}
+                  onKeyUp={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "message")}
                   onFocus={() => {
                     if (messageDraft.trim()) void setTyping(true);
                   }}
                   onBlur={() => void setTyping(false)}
-                  placeholder="Type a message..."
-                  className="flex-1 rounded-full border border-white/10 bg-[#171b23] px-4 py-2.5 text-sm text-white placeholder:text-[#8d95a8] outline-none"
+                  placeholder="Type a message... Use @username to mention someone"
+                  className="min-w-0 flex-1 rounded-full border border-white/10 bg-[#171b23] px-4 py-2.5 text-sm text-white placeholder:text-[#8d95a8] outline-none"
                 />
-                <button onClick={handleSendMessage} className="rounded-full bg-[#7c5cff] px-4 py-2.5 text-sm font-semibold text-white">
-                  {editingMessageId ? "Save" : "Send"}
+                <button type="button" onClick={() => { closeMentionMenu(); void handleSendMessage(); }} disabled={sendingMessage || (!messageDraft.trim() && !messageFile)} className="rounded-full bg-[#7c5cff] px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
+                  {sendingMessage ? "Sending..." : editingMessageId ? "Save" : "Send"}
                 </button>
               </div>
             </>
@@ -2118,6 +2549,8 @@ const [editInterests, setEditInterests] = useState("");
       storyLike: "liked your story",
       storyComment: "commented on your story",
       storyReply: "replied to your story",
+      mention: "mentioned you",
+      mentionMessage: "mentioned you in a message",
     };
 
     return (
@@ -2313,6 +2746,7 @@ const [editInterests, setEditInterests] = useState("");
                   {viewedProfile.displayName || viewedProfile.username || "Student"}
                 </h1>
                 {viewedProfile.verified && <VerifiedBadge />}
+                {viewedProfile.vibePlusActive && <VibePlusBadge />}
               </div>
               <div className="mt-1 text-sm text-[#8993a6]">
                 @{viewedProfile.username || "student"}
@@ -2450,6 +2884,7 @@ const [editInterests, setEditInterests] = useState("");
                       <div className="flex items-center gap-1.5 truncate text-sm font-semibold text-white">
                         <span className="truncate">{person.displayName || person.username || "Student"}</span>
                         {person.verified && <VerifiedBadge />}
+                        {person.vibePlusActive && <VibePlusBadge />}
                       </div>
                       <div className="truncate text-xs text-[#8993a6]">
                         @{person.username || "student"}
@@ -2526,6 +2961,7 @@ const [editInterests, setEditInterests] = useState("");
                   "Student"}
               </h1>
               {activeProfile?.verified && <VerifiedBadge />}
+              {activeProfile?.vibePlusActive && <VibePlusBadge />}
             </div>
 
             <div className="mt-1 text-sm text-[#8993a6]">
@@ -2730,6 +3166,53 @@ const [editInterests, setEditInterests] = useState("");
     }
   }
 
+  function handleVibePlusRequest() {
+    if (!user) return;
+
+    const profileName = activeProfile?.displayName || activeProfile?.username || user.email || "Vibe user";
+    const username = activeProfile?.username ? `@${activeProfile.username}` : "Not set";
+    const subject = encodeURIComponent("Vibe+ request");
+    const body = encodeURIComponent(
+      `Hi Vibe admin!\n\nI would like to get Vibe+.\n\nName: ${profileName}\nUsername: ${username}\nEmail: ${user.email || "Not available"}\n\nPlease send me the Vibe+ payment link.\n`
+    );
+
+    // This opens the user's mail app with a ready-to-send request.
+    // For fully automatic email delivery, connect a server email provider later.
+    window.location.href = `mailto:${VIBE_ADMIN_EMAIL}?subject=${subject}&body=${body}`;
+    setVibePlusRequestSent(true);
+  }
+
+  async function handleGrantTemporaryAdmin() {
+    if (!adminActive) return;
+    const username = window.prompt("Username to make temporary admin (without @)");
+    if (!username?.trim()) return;
+    const hoursText = window.prompt("How many hours? (1-168)", "24");
+    const hours = Number(hoursText);
+    if (!Number.isFinite(hours) || hours < 1 || hours > 168) {
+      window.alert("Choose between 1 and 168 hours.");
+      return;
+    }
+
+    const target = Object.values(profiles).find(
+      (candidate) => candidate.username?.toLowerCase() === username.trim().replace(/^@/, "").toLowerCase(),
+    );
+    if (!target) {
+      window.alert("That username could not be found.");
+      return;
+    }
+
+    try {
+      await updateDoc(doc(db, "users", target.uid), {
+        role: "admin",
+        adminExpiresAt: new Date(Date.now() + hours * 60 * 60 * 1000),
+      });
+      window.alert(`@${target.username} is now a temporary admin for ${hours} hour${hours === 1 ? "" : "s"}.`);
+    } catch (error) {
+      console.error("Temporary admin update failed:", error);
+      window.alert("Could not update that admin role. Check your Firestore rules.");
+    }
+  }
+
   const renderSettings = () => (
     <div className="mx-auto max-w-3xl space-y-4 pb-20">
       <div className="rounded-[28px] border border-white/10 bg-[#101319] p-5 shadow-[0_16px_40px_rgba(0,0,0,0.15)]">
@@ -2773,6 +3256,96 @@ const [editInterests, setEditInterests] = useState("");
             </button>
           </div>
         </div>
+      </div>
+
+      <div className="rounded-[28px] border border-white/10 bg-[#101319] p-5 shadow-[0_16px_40px_rgba(0,0,0,0.15)]">
+        <div className="text-xl font-bold text-white">Notifications</div>
+        <div className="mt-3 flex items-center justify-between rounded-2xl bg-white/5 p-3">
+          <div>
+            <div className="text-sm font-semibold text-white">Notification sounds</div>
+            <div className="mt-1 text-xs text-[#8993a6]">Play a small sound when a new notification arrives.</div>
+          </div>
+          <button type="button" onClick={() => setNotificationSoundEnabled((current) => !current)} className={`rounded-full px-3 py-1.5 text-xs font-semibold ${notificationSoundEnabled ? "bg-[#7c5cff] text-white" : "bg-white/10 text-[#aeb8c8]"}`}>
+            {notificationSoundEnabled ? "On" : "Off"}
+          </button>
+        </div>
+      </div>
+
+      {adminActive && (
+        <div className="rounded-[28px] border border-[#7c5cff]/25 bg-[#171426] p-5 shadow-[0_16px_40px_rgba(0,0,0,0.15)]">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xl font-bold text-white">Temporary admin</div>
+              <div className="mt-1 text-xs text-[#b7aaff]">{adminExpiryMs ? `Active until ${new Date(adminExpiryMs).toLocaleString()}` : "Permanent admin"}</div>
+            </div>
+            <span className="rounded-full bg-[#7c5cff]/20 px-3 py-1.5 text-xs font-bold text-[#c9beff]">ADMIN</span>
+          </div>
+          <p className="mt-3 text-sm leading-6 text-[#aeb8c8]">Grant another Vibe user a temporary admin role. The role automatically stops working after its expiry time.</p>
+          <button type="button" onClick={() => void handleGrantTemporaryAdmin()} className="mt-4 w-full rounded-full bg-[#7c5cff] px-4 py-3 text-sm font-semibold text-white">Grant temporary admin</button>
+        </div>
+      )}
+
+      <div className="rounded-[28px] border border-[#7c5cff]/25 bg-gradient-to-br from-[#171426] to-[#101319] p-5 shadow-[0_16px_40px_rgba(0,0,0,0.18)]">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2 text-xl font-bold text-white">Vibe+ <span className="rounded-full bg-[#7c5cff]/20 px-2 py-0.5 text-[10px] font-bold text-[#c9beff]">PREMIUM</span></div>
+            <div className="mt-1 text-sm text-[#aeb8c8]">Optional premium extras for people who want to customise their Vibe. $2.99/month (change this in your PayPal plan).</div>
+          </div>
+          <button type="button" onClick={() => setVibePlusOpen((open) => !open)} className="rounded-full bg-[#7c5cff] px-4 py-2 text-sm font-semibold text-white">{vibePlusOpen ? "Hide" : "See Vibe+"}</button>
+        </div>
+        {vibePlusOpen && (
+          <div className="mt-4 grid gap-2 sm:grid-cols-2">
+            {[
+              ["🎨", "Custom profile themes", "More colours, backgrounds and layouts"],
+              ["✨", "Animated profile effects", "Extra profile visual effects"],
+              ["📊", "Profile analytics", "See views and post performance"],
+              ["📌", "More pinned posts", "Pin extra posts to your profile"],
+              ["💬", "Premium chat themes", "Custom DM backgrounds and styles"],
+              ["🎵", "Profile music", "Add music to your profile"],
+              ["🏷️", "Exclusive badges", "Special Vibe+ profile badge"],
+              ["🚀", "Higher media limits", "More room for high-quality uploads"],
+            ].map(([icon, title, description]) => (
+              <div key={title} className="rounded-2xl border border-white/10 bg-white/5 p-3">
+                <div className="text-lg">{icon}</div>
+                <div className="mt-1 text-sm font-semibold text-white">{title}</div>
+                <div className="mt-1 text-xs leading-5 text-[#8993a6]">{description}</div>
+              </div>
+            ))}
+            <div className="sm:col-span-2 rounded-2xl border border-[#7c5cff]/20 bg-[#7c5cff]/10 p-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2 text-sm font-bold text-white">Vibe+ membership <VibePlusBadge /></div>
+                  <div className="mt-1 text-xs text-[#b7aaff]">Want Vibe+? Send the admin a request and they can reply with your Revolut payment link.</div>
+                </div>
+              </div>
+
+              <div className="mt-4 rounded-2xl border border-white/10 bg-black/10 p-4">
+                <div className="text-sm font-semibold text-white">Send email to admin?</div>
+                <div className="mt-1 text-xs leading-5 text-[#8993a6]">Choose Yes to open your email app with a pre-filled Vibe+ request.</div>
+                <div className="mt-3 flex gap-2">
+                  <button type="button" onClick={() => setVibePlusEmailAdmin("yes")} className={`rounded-full px-4 py-2 text-sm font-semibold ${vibePlusEmailAdmin === "yes" ? "bg-[#7c5cff] text-white" : "bg-white/5 text-[#aeb8c8]"}`}>Yes</button>
+                  <button type="button" onClick={() => setVibePlusEmailAdmin("no")} className={`rounded-full px-4 py-2 text-sm font-semibold ${vibePlusEmailAdmin === "no" ? "bg-[#7c5cff] text-white" : "bg-white/5 text-[#aeb8c8]"}`}>No</button>
+                </div>
+                {vibePlusEmailAdmin === "yes" && (
+                  <button type="button" onClick={handleVibePlusRequest} className="mt-4 w-full rounded-full bg-[#7c5cff] px-4 py-3 text-sm font-semibold text-white hover:bg-[#6d4ff0]">
+                    Email admin about Vibe+
+                  </button>
+                )}
+                {vibePlusEmailAdmin === "no" && (
+                  <div className="mt-4 rounded-2xl bg-white/5 px-4 py-3 text-sm text-[#cbd3e2]">You can message the admin directly instead.</div>
+                )}
+                {vibePlusRequestSent && vibePlusEmailAdmin === "yes" && (
+                  <div className="mt-3 text-xs text-[#b7aaff]">Your email app should now be open with the request ready to send.</div>
+                )}
+              </div>
+
+              {activeProfile?.vibePlusActive && (
+                <div className="mt-4 rounded-2xl border border-[#7c5cff]/20 bg-[#7c5cff]/10 px-4 py-3 text-sm font-semibold text-[#dcd5ff]">You&apos;re a Vibe+ member <VibePlusBadge /></div>
+              )}
+              <div className="mt-3 text-[11px] leading-5 text-[#8993a6]">Admin email: <code className="text-[#b7aaff]">VIBE_ADMIN_EMAIL</code>. Replace the placeholder near the top of this file with your Vibe admin email.</div>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="rounded-[28px] border border-white/10 bg-[#101319] p-5 shadow-[0_16px_40px_rgba(0,0,0,0.15)]">
@@ -2835,12 +3408,27 @@ const [editInterests, setEditInterests] = useState("");
           <div className="mx-auto max-w-2xl pb-20">
             <div className="rounded-[28px] border border-white/10 bg-[#101319] p-5 shadow-[0_16px_40px_rgba(0,0,0,0.15)]">
               <div className="text-2xl font-bold text-white">Create post</div>
-              <textarea
-                value={createDraft}
-                onChange={(event) => setCreateDraft(event.target.value)}
-                placeholder="What&apos;s on your mind?"
-                className="mt-4 min-h-[140px] w-full resize-none rounded-[24px] border border-white/10 bg-[#171b23] p-4 text-sm text-white placeholder:text-[#8d95a8] outline-none"
-              />
+              <div className="relative">
+                {renderMentionMenu("create")}
+                <textarea
+                  value={createDraft}
+                  onChange={(event) => {
+                    setCreateDraft(event.target.value);
+                    updateMentionMenu(event.target.value, event.currentTarget.selectionStart, "create");
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      closeMentionMenu();
+                      void handleCreatePost();
+                    }
+                  }}
+                  onClick={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "create")}
+                  onKeyUp={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "create")}
+                  placeholder="What&apos;s on your mind? Use @ to mention someone"
+                  className="mt-4 min-h-[140px] w-full resize-none rounded-[24px] border border-white/10 bg-[#171b23] p-4 text-sm text-white placeholder:text-[#8d95a8] outline-none"
+                />
+              </div>
 
               <label className="mt-4 flex cursor-pointer flex-col items-center justify-center rounded-[24px] border-2 border-dashed border-white/10 bg-white/5 p-6 text-center text-sm text-[#aeb8c8]">
                 <span className="text-3xl text-[#e8edf9]">＋</span>
@@ -2879,21 +3467,29 @@ const [editInterests, setEditInterests] = useState("");
   };
 
   return (
-    <AppShell
-      navItems={navItems}
-      screen={screen}
-      search={search}
-      setScreen={setScreen}
-      setSearch={setSearch}
-      user={user}
-      profile={profile}
-      profiles={profiles}
-      communities={communities}
-      trendingTags={trendingTags}
-      followError={followError}
-      onCreate={() => setScreen("create")}
-    >
-      {renderScreen()}
-    </AppShell>
+    <>
+      {process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID && (
+        <Script
+          src={`https://www.paypal.com/sdk/js?client-id=${process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID}&vault=true&intent=subscription&components=buttons`}
+          strategy="afterInteractive"
+        />
+      )}
+      <AppShell
+        navItems={navItems}
+        screen={screen}
+        search={search}
+        setScreen={setScreen}
+        setSearch={setSearch}
+        user={user}
+        profile={profile}
+        profiles={profiles}
+        communities={communities}
+        trendingTags={trendingTags}
+        followError={followError}
+        onCreate={() => setScreen("create")}
+      >
+        {renderScreen()}
+      </AppShell>
+    </>
   );
 }

@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Vibe",
-  description: "Social campus app",
+  description: "Your People, Your Voice, Your Vibe",
 };
 
 export default function RootLayout({
