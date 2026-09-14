@@ -45,6 +45,8 @@ function userFromDoc(id: string, data: FirebaseFirestore.DocumentData) {
     suspensionReason: typeof data.suspensionReason === "string" ? data.suspensionReason : undefined,
     suspendedAt: serialize(data.suspendedAt) || null,
     suspendedUntil: serialize(data.suspendedUntil) || null,
+    vibePlusActive: data.vibePlusActive === true,
+    vibePlusSince: serialize(data.vibePlusSince) || null,
   };
 }
 
@@ -216,6 +218,27 @@ export async function POST(request: NextRequest) {
           suspensionReason: reason,
           suspendedAt: body.suspended ? now.toISOString() : null,
           suspendedUntil: suspendedUntil ? suspendedUntil.toISOString() : null,
+        });
+      }
+      case "setVibePlus": {
+        if (typeof body.userId !== "string" || typeof body.active !== "boolean") {
+          return NextResponse.json({ error: "Invalid Vibe+ request." }, { status: 400 });
+        }
+
+        const now = new Date();
+        await db.collection("users").doc(body.userId).set(
+          {
+            vibePlusActive: body.active,
+            vibePlusSince: body.active ? now : null,
+            updatedAt: now,
+          },
+          { merge: true },
+        );
+
+        return NextResponse.json({
+          ok: true,
+          vibePlusActive: body.active,
+          vibePlusSince: body.active ? now.toISOString() : null,
         });
       }
       case "resolveReport": {

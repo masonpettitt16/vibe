@@ -41,7 +41,7 @@ import OnboardingScreen from "./components/OnboardingScreen";
 import CommunityPage from "./components/CommunityPage";
 
 // Replace this with the email address you use for Vibe admin requests.
-const VIBE_ADMIN_EMAIL = "YOUR_ADMIN_EMAIL@example.com";
+const VIBE_ADMIN_EMAIL = "mason.pettitt1212@gmail.com";
 
 type Screen =
   | "home"
@@ -3239,7 +3239,7 @@ const [editInterests, setEditInterests] = useState("");
               <h1 className="text-3xl font-black text-white">Vibe+</h1>
               <VibePlusBadge />
             </div>
-            <p className="mt-2 max-w-xl text-sm leading-6 text-[#c0c6d5]">Unlock extra ways to customise your Vibe. Vibe+ is currently activated manually by the Vibe admin after payment.</p>
+            <p className="mt-2 max-w-xl text-sm leading-6 text-[#c0c6d5]">Vibe+ is currently a manually activated membership. The Vibe admin can activate or remove it from the admin panel after payment.</p>
           </div>
           {activeProfile?.vibePlusActive ? (
             <div className="rounded-2xl border border-[#7c5cff]/30 bg-[#7c5cff]/15 px-4 py-3 text-sm font-bold text-[#ded7ff]">You&apos;re a Vibe+ member 💜</div>
@@ -3251,14 +3251,9 @@ const [editInterests, setEditInterests] = useState("");
 
       <div className="grid gap-3 sm:grid-cols-2">
         {[
-          ["🎨", "Custom profile themes", "More colours, backgrounds and layouts"],
-          ["✨", "Animated profile effects", "Extra profile visual effects"],
-          ["📊", "Profile analytics", "See views and post performance"],
-          ["📌", "More pinned posts", "Pin extra posts to your profile"],
-          ["💬", "Premium chat themes", "Custom DM backgrounds and styles"],
-          ["🎵", "Profile music", "Add music to your profile"],
-          ["🏷️", "Exclusive VIBE+ badge", "A premium badge on your profile"],
-          ["🚀", "Higher media limits", "More room for high-quality uploads"],
+          ["🏷️", "VIBE+ badge", "A special VIBE+ badge appears on your profile."],
+          ["💜", "VIBE+ member status", "Your account is marked as a VIBE+ member."],
+          ["⭐", "Early supporter recognition", "Supporters can be recognised as part of VIBE+ as the program grows."],
         ].map(([icon, title, description]) => (
           <div key={title} className="rounded-3xl border border-white/10 bg-[#101319] p-4 shadow-[0_12px_30px_rgba(0,0,0,0.12)]">
             <div className="text-2xl">{icon}</div>
@@ -3366,21 +3361,16 @@ const [editInterests, setEditInterests] = useState("");
         <div className="flex items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2 text-xl font-bold text-white">Vibe+ <span className="rounded-full bg-[#7c5cff]/20 px-2 py-0.5 text-[10px] font-bold text-[#c9beff]">PREMIUM</span></div>
-            <div className="mt-1 text-sm text-[#aeb8c8]">Optional premium extras for people who want to customise their Vibe. €2.99/month.</div>
+            <div className="mt-1 text-sm text-[#aeb8c8]">Vibe+ membership · €2.99/month · currently activated manually by the Vibe admin.</div>
           </div>
           <button type="button" onClick={() => setVibePlusOpen((open) => !open)} className="rounded-full bg-[#7c5cff] px-4 py-2 text-sm font-semibold text-white">{vibePlusOpen ? "Hide" : "See Vibe+"}</button>
         </div>
         {vibePlusOpen && (
           <div className="mt-4 grid gap-2 sm:grid-cols-2">
             {[
-              ["🎨", "Custom profile themes", "More colours, backgrounds and layouts"],
-              ["✨", "Animated profile effects", "Extra profile visual effects"],
-              ["📊", "Profile analytics", "See views and post performance"],
-              ["📌", "More pinned posts", "Pin extra posts to your profile"],
-              ["💬", "Premium chat themes", "Custom DM backgrounds and styles"],
-              ["🎵", "Profile music", "Add music to your profile"],
-              ["🏷️", "Exclusive badges", "Special Vibe+ profile badge"],
-              ["🚀", "Higher media limits", "More room for high-quality uploads"],
+              ["🏷️", "VIBE+ badge", "A special VIBE+ badge appears on your profile."],
+              ["💜", "VIBE+ member status", "Your account is marked as a VIBE+ member."],
+              ["⭐", "Early supporter recognition", "Supporters can be recognised as part of VIBE+ as the program grows."],
             ].map(([icon, title, description]) => (
               <div key={title} className="rounded-2xl border border-white/10 bg-white/5 p-3">
                 <div className="text-lg">{icon}</div>

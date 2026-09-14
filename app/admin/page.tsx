@@ -17,6 +17,10 @@ type UserProfile = {
   suspensionReason?: string;
   suspendedAt?: string | null;
   suspendedUntil?: string | null;
+
+  // Vibe+
+  vibePlusActive?: boolean;
+  vibePlusSince?: string | null;
 };
 
 type Post = {
@@ -75,6 +79,7 @@ type AdminSection =
   | "Users"
   | "Reports"
   | "Verification"
+  | "Vibe+"
   | "Communities"
   | "Schools"
   | "Live"
@@ -291,6 +296,8 @@ export default function AdminPage() {
         suspendedAt: user.suspendedAt ?? null,
         suspendedUntil: user.suspendedUntil ?? null,
         avatarUrl: user.avatarUrl,
+        vibePlusActive: Boolean(user.vibePlusActive),
+        vibePlusSince: user.vibePlusSince ?? null,
       }));
     }
 
@@ -386,6 +393,43 @@ export default function AdminPage() {
     } catch (error) {
       console.error("Verification update failed:", error);
       setAdminError(error instanceof Error ? error.message : "Could not update verification.");
+    }
+  }
+
+  async function toggleVibePlus(userId: string, active: boolean) {
+    const target = firebaseUsers.find((item) => item.uid === userId);
+
+    if (!target) {
+      setAdminError("User not found.");
+      return;
+    }
+
+    try {
+      const data = await adminAction("setVibePlus", {
+        userId,
+        active,
+      });
+
+      setFirebaseUsers((current) =>
+        current.map((user) =>
+          user.uid === userId
+            ? {
+                ...user,
+                vibePlusActive: Boolean(data.vibePlusActive),
+                vibePlusSince: data.vibePlusSince ?? null,
+              }
+            : user,
+        ),
+      );
+
+      setAdminError(null);
+    } catch (error) {
+      console.error("Vibe+ update failed:", error);
+      setAdminError(
+        error instanceof Error
+          ? error.message
+          : "Could not update Vibe+.",
+      );
     }
   }
 
@@ -601,6 +645,7 @@ export default function AdminPage() {
                 "Reports",
         "Moderation History",
                 "Verification",
+                "Vibe+",
                 "Communities",
                 "Schools",
                 "Live",
@@ -658,6 +703,7 @@ export default function AdminPage() {
                   "Users",
                   "Reports",
                   "Verification",
+                  "Vibe+",
                   "Communities",
                   "Schools",
                   "Live",
@@ -732,6 +778,13 @@ export default function AdminPage() {
               <VerificationSection
                 users={firebaseUsers}
                 onToggleVerified={toggleVerified}
+              />
+            )}
+
+            {section === "Vibe+" && (
+              <VibePlusSection
+                users={firebaseUsers}
+                onToggleVibePlus={toggleVibePlus}
               />
             )}
 
@@ -1349,6 +1402,128 @@ function VerificationSection({
           </button>
         </div>
       ))}
+    </section>
+  );
+}
+
+function VibePlusSection({
+  users,
+  onToggleVibePlus,
+}: {
+  users: UserProfile[];
+  onToggleVibePlus: (userId: string, active: boolean) => void;
+}) {
+  const activeCount = users.filter(
+    (user) => user.vibePlusActive,
+  ).length;
+
+  return (
+    <section className="space-y-5">
+      <div className="rounded-3xl border border-white/10 bg-[#0f0f12] p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-3">
+              <h2 className="text-2xl font-black">
+                Vibe+
+              </h2>
+
+              <span className="rounded-full bg-white px-3 py-1 text-[10px] font-black text-black">
+                VIBE+
+              </span>
+            </div>
+
+            <p className="mt-2 max-w-xl text-sm leading-6 text-neutral-400">
+              Manually manage Vibe+ access for users during development.
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-white/10 bg-black/30 px-5 py-4">
+            <div className="text-xs font-semibold uppercase tracking-wider text-neutral-500">
+              Active Vibe+
+            </div>
+
+            <div className="mt-1 text-2xl font-black">
+              {activeCount}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {users.length === 0 ? (
+        <EmptyAdmin
+          title="No users found"
+          text="Create a Vibe account first and it will appear here."
+        />
+      ) : (
+        <div className="overflow-hidden rounded-3xl border border-white/10 bg-[#0f0f12]">
+          {users.map((user) => (
+            <div
+              key={user.uid}
+              className="flex flex-wrap items-center gap-4 border-b border-white/10 p-5 last:border-0"
+            >
+              <AdminAvatar
+                letter={user.name?.[0] || "U"}
+                imageUrl={user.avatarUrl}
+                large
+              />
+
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="truncate font-bold">
+                    {user.name}
+                  </span>
+
+                  {user.verified && (
+                    <span className="rounded-full bg-blue-500/15 px-2 py-1 text-[10px] font-bold text-blue-300">
+                      ✓ VERIFIED
+                    </span>
+                  )}
+
+                  {user.vibePlusActive && (
+                    <span className="rounded-full bg-white px-2 py-1 text-[10px] font-black text-black">
+                      VIBE+
+                    </span>
+                  )}
+                </div>
+
+                <div className="mt-1 text-sm text-neutral-500">
+                  @{user.username}
+                </div>
+
+                {user.school && (
+                  <div className="mt-1 text-xs text-neutral-600">
+                    {user.school}
+                  </div>
+                )}
+
+                {user.vibePlusActive && user.vibePlusSince && (
+                  <div className="mt-2 text-xs text-neutral-500">
+                    Vibe+ since {formatDate(user.vibePlusSince)}
+                  </div>
+                )}
+              </div>
+
+              <button
+                onClick={() =>
+                  onToggleVibePlus(
+                    user.uid,
+                    !user.vibePlusActive,
+                  )
+                }
+                className={`rounded-full px-5 py-3 text-xs font-bold transition ${
+                  user.vibePlusActive
+                    ? "border border-red-500/30 bg-red-500/10 text-red-300 hover:bg-red-500/20"
+                    : "bg-white text-black hover:bg-neutral-200"
+                }`}
+              >
+                {user.vibePlusActive
+                  ? "Remove Vibe+"
+                  : "Give Vibe+"}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 }
