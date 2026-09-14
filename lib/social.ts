@@ -335,6 +335,21 @@ export async function uploadCommunityMedia(
   };
 }
 
+export async function uploadChatBackground(
+  userId: string,
+  conversationId: string,
+  file: File,
+): Promise<string> {
+  if (!file.type.startsWith("image/")) {
+    throw new Error("Chat backgrounds must be images.");
+  }
+
+  return uploadToCloudinary(
+    file,
+    `vibe/users/${userId}/chat-backgrounds/${conversationId}`,
+  );
+}
+
 export async function uploadMessageMedia(
   userId: string,
   conversationId: string,

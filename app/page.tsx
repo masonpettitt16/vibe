@@ -31,6 +31,7 @@ import {
   toggleSave,
   uploadPostMedia,
   uploadMessageMedia,
+  uploadChatBackground,
   uploadStoryMedia,
   saveProfileState,
   uploadProfileImage
@@ -84,6 +85,7 @@ type UserProfile = {
   interests?: string[];
   role?: "user" | "admin";
   adminExpiresAt?: { seconds?: number } | null;
+  chatBackgrounds?: Record<string, ChatBackground>;
 };
 
 type PostWithMeta = {
@@ -117,6 +119,11 @@ type NotificationDoc = {
   targetId?: string | null;
   read?: boolean;
   createdAt?: { seconds?: number } | null;
+};
+
+type ChatBackground = {
+  type: "color" | "gradient" | "image";
+  value: string;
 };
 
 type StoryDoc = {
@@ -338,6 +345,9 @@ export default function VibeApp() {
   const [messagePreviewUrl, setMessagePreviewUrl] = useState<string | null>(null);
   const [sendingMessage, setSendingMessage] = useState(false);
   const [typingUsers, setTypingUsers] = useState<string[]>([]);
+  const [chatBackgrounds, setChatBackgrounds] = useState<Record<string, ChatBackground>>({});
+  const [chatBackgroundOpen, setChatBackgroundOpen] = useState(false);
+  const [chatBackgroundUploading, setChatBackgroundUploading] = useState(false);
   const [replyingTo, setReplyingTo] = useState<{ id: string; text: string; senderId: string } | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [createDraft, setCreateDraft] = useState("");
@@ -525,6 +535,9 @@ const [editInterests, setEditInterests] = useState("");
 
     return () => unsubscribe();
   }, [user]);
+useEffect(() => {
+    setChatBackgrounds(profile?.chatBackgrounds ?? {});
+  }, [profile?.chatBackgrounds]);
 
   useEffect(() => {
     const unsubscribe = onSnapshot(collection(db, "users"), (snapshot) => {
@@ -1547,6 +1560,73 @@ const [editInterests, setEditInterests] = useState("");
     );
   }
 }
+  const selectedChatBackground =
+    selectedConversationId ? chatBackgrounds[selectedConversationId] : undefined;
+
+  function chatBackgroundStyle(background?: ChatBackground): React.CSSProperties {
+    if (!background) return {};
+    if (background.type === "image") {
+      return {
+        backgroundImage: `linear-gradient(rgba(10,12,18,.34), rgba(10,12,18,.34)), url("${background.value}")`,
+        backgroundSize: "cover",
+        backgroundPosition: "center",
+      };
+    }
+    return { background: background.value };
+  }
+
+  async function setChatBackground(background: ChatBackground | null) {
+    if (!user || !selectedConversationId) return;
+    if (!profile?.vibePlusActive) {
+      setChatBackgroundOpen(false);
+      setScreen("vibeplus");
+      return;
+    }
+
+    const next = { ...chatBackgrounds };
+    if (background) next[selectedConversationId] = background;
+    else delete next[selectedConversationId];
+
+    setChatBackgrounds(next);
+    setChatBackgroundOpen(false);
+
+    try {
+      await updateDoc(doc(db, "users", user.uid), {
+        chatBackgrounds: next,
+        updatedAt: new Date(),
+      });
+    } catch (error) {
+      console.error("Could not save chat background:", error);
+      setChatBackgrounds(chatBackgrounds);
+      setMessageError("Could not save the chat background.");
+    }
+  }
+
+  async function handleChatBackgroundUpload(file: File | null) {
+    if (!file || !user || !selectedConversationId) return;
+    if (!profile?.vibePlusActive) {
+      setChatBackgroundOpen(false);
+      setScreen("vibeplus");
+      return;
+    }
+    if (!file.type.startsWith("image/")) {
+      setMessageError("Chat backgrounds must be an image.");
+      return;
+    }
+
+    setChatBackgroundUploading(true);
+    setMessageError(null);
+    try {
+      const url = await uploadChatBackground(user.uid, selectedConversationId, file);
+      await setChatBackground({ type: "image", value: url });
+    } catch (error) {
+      console.error("Chat background upload failed:", error);
+      setMessageError(error instanceof Error ? error.message : "Could not upload that background.");
+    } finally {
+      setChatBackgroundUploading(false);
+    }
+  }
+
   async function handleSendMessage() {
     if (
       !selectedConversationId ||
@@ -2387,7 +2467,14 @@ const [editInterests, setEditInterests] = useState("");
           )}
         </aside>
 
-        <div className="flex h-[calc(100vh-140px)] max-h-[760px] min-h-[520px] flex-col overflow-hidden rounded-[28px] border border-white/10 bg-[#101319] p-4 shadow-[0_16px_40px_rgba(0,0,0,0.15)]">
+        <div
+          className="relative flex h-[calc(100vh-140px)] max-h-[760px] min-h-[520px] flex-col overflow-hidden rounded-[28px] border border-white/10 bg-[#101319] p-4 shadow-[0_16px_40px_rgba(0,0,0,0.15)]"
+          style={chatBackgroundStyle(selectedChatBackground)}
+        >
+          {selectedChatBackground?.type === "image" && (
+            <div className="pointer-events-none absolute inset-0 bg-[#0b0d12]/25" />
+          )}
+          <div className="relative z-10 flex min-h-0 flex-1 flex-col">
           {selectedConversation ? (
             <>
               <div className="mb-4 border-b border-white/10 pb-3 text-sm font-semibold text-white">
@@ -2410,6 +2497,102 @@ const [editInterests, setEditInterests] = useState("");
                     return nicknames[otherId] ? "Edit nickname" : "Set nickname";
                   })()}
                 </button>
+
+                <div className="relative mt-1">
+                  <button
+                    type="button"
+                    onClick={() => setChatBackgroundOpen((open) => !open)}
+                    className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] font-semibold text-[#cbd3e3] hover:bg-white/10"
+                    title="Customize this chat background"
+                  >
+                    ✨ Background
+                  </button>
+
+                  {chatBackgroundOpen && (
+                    <div className="absolute right-0 top-8 z-30 w-72 rounded-2xl border border-white/10 bg-[#11151d]/95 p-3 shadow-2xl backdrop-blur-xl">
+                      {profile?.vibePlusActive ? (
+                        <>
+                          <div className="mb-2 text-xs font-bold uppercase tracking-[0.14em] text-[#8f99ab]">
+                            Chat background
+                          </div>
+                          <div className="grid grid-cols-4 gap-2">
+                            {[
+                              ["Default", "color", "#101319"],
+                              ["Violet", "gradient", "linear-gradient(135deg,#6d4cff,#a855f7)"],
+                              ["Ocean", "gradient", "linear-gradient(135deg,#0f766e,#2563eb)"],
+                              ["Sunset", "gradient", "linear-gradient(135deg,#f97316,#db2777)"],
+                              ["Midnight", "gradient", "linear-gradient(135deg,#111827,#312e81)"],
+                              ["Mint", "gradient", "linear-gradient(135deg,#064e3b,#0f766e)"],
+                              ["Pink", "gradient", "linear-gradient(135deg,#831843,#7e22ce)"],
+                              ["Sky", "color", "#172554"],
+                            ].map(([label, type, value]) => (
+                              <button
+                                key={label}
+                                type="button"
+                                onClick={() =>
+                                  void setChatBackground(
+                                    label === "Default"
+                                      ? null
+                                      : { type: type as ChatBackground["type"], value },
+                                  )
+                                }
+                                className="group overflow-hidden rounded-xl border border-white/10 bg-white/5 p-1 text-left hover:border-white/25"
+                              >
+                                <div
+                                  className="h-10 rounded-lg"
+                                  style={{ background: value }}
+                                />
+                                <div className="mt-1 truncate px-1 text-[9px] font-semibold text-[#aeb8c8]">
+                                  {label}
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+
+                          <label className="mt-3 flex cursor-pointer items-center justify-center rounded-xl border border-dashed border-white/15 bg-white/5 px-3 py-2.5 text-xs font-semibold text-white hover:bg-white/10">
+                            {chatBackgroundUploading ? "Uploading..." : "🖼️ Use your own image"}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              disabled={chatBackgroundUploading}
+                              onChange={(event) => {
+                                const file = event.target.files?.[0] ?? null;
+                                void handleChatBackgroundUpload(file);
+                                event.currentTarget.value = "";
+                              }}
+                            />
+                          </label>
+
+                          <button
+                            type="button"
+                            onClick={() => void setChatBackground(null)}
+                            className="mt-2 w-full rounded-xl px-3 py-2 text-xs font-semibold text-[#8993a6] hover:bg-white/5 hover:text-white"
+                          >
+                            Reset to default
+                          </button>
+                        </>
+                      ) : (
+                        <div>
+                          <div className="text-sm font-bold text-white">✨ Vibe+ feature</div>
+                          <p className="mt-1 text-xs leading-5 text-[#aeb8c8]">
+                            Custom chat backgrounds are available with Vibe+.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setChatBackgroundOpen(false);
+                              setScreen("vibeplus");
+                            }}
+                            className="mt-3 w-full rounded-full bg-[#7c5cff] px-3 py-2 text-xs font-bold text-white"
+                          >
+                            View Vibe+
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div ref={messageListRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pr-2 [scrollbar-width:thin]">
@@ -2549,6 +2732,7 @@ const [editInterests, setEditInterests] = useState("");
           ) : (
             <div className="flex h-full min-h-[300px] items-center justify-center text-sm text-[#9aa4b4]">Pick a conversation.</div>
           )}
+          </div>
         </div>
       </div>
     </div>
