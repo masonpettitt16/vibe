@@ -54,6 +54,7 @@ type Screen =
   | "followers"
   | "following"
   | "settings"
+  | "vibeplus"
   | "create";
 
 type SchoolRecord = {
@@ -148,6 +149,7 @@ const navItems = [
   { key: "notifications", label: "Notifications", icon: "◔" },
   { key: "profile", label: "Profile", icon: "◍" },
   { key: "settings", label: "Settings", icon: "⚙" },
+  { key: "vibeplus", label: "Vibe+", icon: "✦" },
 ] as const;
 
 function dayLabel(value?: { seconds?: number } | null) {
@@ -232,9 +234,9 @@ function VibePlusBadge() {
 }
 
 function renderMentionText(text: string, ownMessage = false) {
-  const parts = text.split(/(@[a-zA-Z0-9_]+)/g);
+  const parts = text.split(/(@[a-zA-Z0-9_.-]+)/g);
   return parts.map((part, index) =>
-    /^@[a-zA-Z0-9_]+$/.test(part) ? (
+    /^@[a-zA-Z0-9_.-]+$/.test(part) ? (
       <span key={`${part}-${index}`} className={ownMessage ? "font-semibold text-[#c8e3ff]" : "font-semibold text-[#60a5fa]"}>
         {part}
       </span>
@@ -386,14 +388,20 @@ const [editInterests, setEditInterests] = useState("");
       setMentionTarget(null);
       return;
     }
+
+    // Look only at the current @-token immediately before the cursor.
+    // This makes the picker open as soon as the user types @, even in the
+    // middle of a sentence, and keeps filtering while they continue typing.
     const beforeCursor = value.slice(0, cursor);
-    const match = /(?:^|[\s(])@([a-zA-Z0-9_]*)$/.exec(beforeCursor);
+    const match = /(?:^|[\s(])@([a-zA-Z0-9_.-]*)$/.exec(beforeCursor);
     if (!match) {
       setMentionTarget(null);
       return;
     }
+
     const matched = match[1] ?? "";
-    const start = (match.index ?? 0) + (beforeCursor[match.index ?? 0] === "@" ? 0 : 1);
+    const prefixLength = match[0].startsWith("@") ? 0 : 1;
+    const start = (match.index ?? 0) + prefixLength;
     setMentionTarget({ kind, id, start, query: matched });
   }
 
@@ -403,11 +411,17 @@ const [editInterests, setEditInterests] = useState("");
 
   function getMentionCandidates() {
     const queryText = mentionTarget?.query.toLowerCase() ?? "";
+    const normalizedQuery = queryText.replace(/^@/, "");
     return Object.values(profiles)
       .filter((candidate) => candidate.username)
-      .filter((candidate) => !queryText || candidate.username!.replace(/^@/, "").toLowerCase().startsWith(queryText.replace(/^@/, "")))
+      .filter((candidate) => {
+        if (!normalizedQuery) return true;
+        const username = candidate.username!.replace(/^@/, "").toLowerCase();
+        const displayName = (candidate.displayName ?? "").toLowerCase();
+        return username.startsWith(normalizedQuery) || displayName.startsWith(normalizedQuery);
+      })
       .sort((a, b) => (a.username ?? "").localeCompare(b.username ?? ""))
-      .slice(0, 12);
+      .slice(0, 20);
   }
 
   function insertMention(candidate: UserProfile) {
@@ -1898,6 +1912,7 @@ const [editInterests, setEditInterests] = useState("");
                       void handleStoryComment(selectedStory);
                     }
                   }}
+                  onFocus={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "story")}
                   onClick={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "story")}
                   onKeyUp={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "story")}
                   placeholder="Comment on this story... Use @ to mention someone"
@@ -2073,6 +2088,7 @@ const [editInterests, setEditInterests] = useState("");
                             void handleComment(post.id);
                           }
                         }}
+                        onFocus={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "comment", post.id)}
                         onClick={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "comment", post.id)}
                         onKeyUp={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "comment", post.id)}
                         placeholder={commentReplyTarget?.postId === post.id ? "Write a reply... Use @ to mention someone" : "Write a comment... Use @ to mention someone"}
@@ -2517,7 +2533,8 @@ const [editInterests, setEditInterests] = useState("");
                   }}
                   onClick={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "message")}
                   onKeyUp={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "message")}
-                  onFocus={() => {
+                  onFocus={(event) => {
+                    updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "message");
                     if (messageDraft.trim()) void setTyping(true);
                   }}
                   onBlur={() => void setTyping(false)}
@@ -3213,6 +3230,66 @@ const [editInterests, setEditInterests] = useState("");
     }
   }
 
+  const renderVibePlus = () => (
+    <div className="mx-auto max-w-4xl space-y-5 pb-20">
+      <div className="overflow-hidden rounded-[32px] border border-[#7c5cff]/30 bg-gradient-to-br from-[#20173a] via-[#171426] to-[#101319] p-6 shadow-[0_20px_60px_rgba(124,92,255,0.18)]">
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex items-center gap-3">
+              <h1 className="text-3xl font-black text-white">Vibe+</h1>
+              <VibePlusBadge />
+            </div>
+            <p className="mt-2 max-w-xl text-sm leading-6 text-[#c0c6d5]">Unlock extra ways to customise your Vibe. Vibe+ is currently activated manually by the Vibe admin after payment.</p>
+          </div>
+          {activeProfile?.vibePlusActive ? (
+            <div className="rounded-2xl border border-[#7c5cff]/30 bg-[#7c5cff]/15 px-4 py-3 text-sm font-bold text-[#ded7ff]">You&apos;re a Vibe+ member 💜</div>
+          ) : (
+            <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm font-semibold text-white">€2.99 / month</div>
+          )}
+        </div>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        {[
+          ["🎨", "Custom profile themes", "More colours, backgrounds and layouts"],
+          ["✨", "Animated profile effects", "Extra profile visual effects"],
+          ["📊", "Profile analytics", "See views and post performance"],
+          ["📌", "More pinned posts", "Pin extra posts to your profile"],
+          ["💬", "Premium chat themes", "Custom DM backgrounds and styles"],
+          ["🎵", "Profile music", "Add music to your profile"],
+          ["🏷️", "Exclusive VIBE+ badge", "A premium badge on your profile"],
+          ["🚀", "Higher media limits", "More room for high-quality uploads"],
+        ].map(([icon, title, description]) => (
+          <div key={title} className="rounded-3xl border border-white/10 bg-[#101319] p-4 shadow-[0_12px_30px_rgba(0,0,0,0.12)]">
+            <div className="text-2xl">{icon}</div>
+            <div className="mt-2 font-bold text-white">{title}</div>
+            <div className="mt-1 text-sm leading-5 text-[#8993a6]">{description}</div>
+          </div>
+        ))}
+      </div>
+
+      {!activeProfile?.vibePlusActive && (
+        <div className="rounded-[28px] border border-[#7c5cff]/25 bg-[#171426] p-5">
+          <h2 className="text-lg font-bold text-white">Get Vibe+</h2>
+          <p className="mt-2 text-sm leading-6 text-[#aeb8c8]">Send the Vibe admin a request. They&apos;ll reply with the Revolut payment link, and once payment is confirmed they can activate Vibe+ on your account.</p>
+          <div className="mt-4 rounded-2xl border border-white/10 bg-black/10 p-4">
+            <div className="text-sm font-semibold text-white">Send email to admin?</div>
+            <div className="mt-1 text-xs leading-5 text-[#8993a6]">Choose Yes to open your email app with your Vibe+ request already filled in.</div>
+            <div className="mt-3 flex gap-2">
+              <button type="button" onClick={() => setVibePlusEmailAdmin("yes")} className={`rounded-full px-4 py-2 text-sm font-semibold ${vibePlusEmailAdmin === "yes" ? "bg-[#7c5cff] text-white" : "bg-white/5 text-[#aeb8c8]"}`}>Yes</button>
+              <button type="button" onClick={() => setVibePlusEmailAdmin("no")} className={`rounded-full px-4 py-2 text-sm font-semibold ${vibePlusEmailAdmin === "no" ? "bg-[#7c5cff] text-white" : "bg-white/5 text-[#aeb8c8]"}`}>No</button>
+            </div>
+            {vibePlusEmailAdmin === "yes" ? (
+              <button type="button" onClick={handleVibePlusRequest} className="mt-4 w-full rounded-full bg-[#7c5cff] px-4 py-3 text-sm font-bold text-white transition hover:brightness-110">{vibePlusRequestSent ? "Request email opened ✓" : "Request Vibe+"}</button>
+            ) : (
+              <div className="mt-4 rounded-2xl bg-white/5 p-3 text-sm text-[#c0c6d5]">DM the Vibe admin and ask for the Vibe+ payment link.</div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
   const renderSettings = () => (
     <div className="mx-auto max-w-3xl space-y-4 pb-20">
       <div className="rounded-[28px] border border-white/10 bg-[#101319] p-5 shadow-[0_16px_40px_rgba(0,0,0,0.15)]">
@@ -3289,7 +3366,7 @@ const [editInterests, setEditInterests] = useState("");
         <div className="flex items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2 text-xl font-bold text-white">Vibe+ <span className="rounded-full bg-[#7c5cff]/20 px-2 py-0.5 text-[10px] font-bold text-[#c9beff]">PREMIUM</span></div>
-            <div className="mt-1 text-sm text-[#aeb8c8]">Optional premium extras for people who want to customise their Vibe. $2.99/month (change this in your PayPal plan).</div>
+            <div className="mt-1 text-sm text-[#aeb8c8]">Optional premium extras for people who want to customise their Vibe. €2.99/month.</div>
           </div>
           <button type="button" onClick={() => setVibePlusOpen((open) => !open)} className="rounded-full bg-[#7c5cff] px-4 py-2 text-sm font-semibold text-white">{vibePlusOpen ? "Hide" : "See Vibe+"}</button>
         </div>
@@ -3403,6 +3480,8 @@ const [editInterests, setEditInterests] = useState("");
         return renderFollowList("following");
       case "settings":
         return renderSettings();
+      case "vibeplus":
+        return renderVibePlus();
       case "create":
         return (
           <div className="mx-auto max-w-2xl pb-20">
@@ -3423,6 +3502,7 @@ const [editInterests, setEditInterests] = useState("");
                       void handleCreatePost();
                     }
                   }}
+                  onFocus={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "create")}
                   onClick={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "create")}
                   onKeyUp={(event) => updateMentionMenu(event.currentTarget.value, event.currentTarget.selectionStart, "create")}
                   placeholder="What&apos;s on your mind? Use @ to mention someone"
@@ -3468,12 +3548,6 @@ const [editInterests, setEditInterests] = useState("");
 
   return (
     <>
-      {process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID && (
-        <Script
-          src={`https://www.paypal.com/sdk/js?client-id=${process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID}&vault=true&intent=subscription&components=buttons`}
-          strategy="afterInteractive"
-        />
-      )}
       <AppShell
         navItems={navItems}
         screen={screen}
