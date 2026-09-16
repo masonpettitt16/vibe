@@ -52,8 +52,8 @@ export default function OnboardingScreen({
       return;
     }
 
-    if (!Number.isInteger(numericAge) || numericAge < 13 || numericAge > 120) {
-      setError("Enter a whole-number age between 13 and 120.");
+    if (!Number.isInteger(numericAge) || numericAge < 0 || numericAge > 120) {
+      setError("Enter a whole-number age between 0 and 120.");
       return;
     }
 
